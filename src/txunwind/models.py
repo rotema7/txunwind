@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def utc_now() -> datetime:
@@ -83,6 +84,7 @@ class StepStatus(StrEnum):
     EXECUTING = "executing"
     COMPLETED = "completed"
     STAGED = "staged"
+    DISCARDED = "discarded"
     FAILED = "failed"
     COMPENSATING = "compensating"
     COMPENSATED = "compensated"
@@ -257,16 +259,62 @@ DEFAULT_REDACT_KEYS: tuple[str, ...] = (
     "cvc",
 )
 
+DEFAULT_REDACT_SUFFIXES: tuple[str, ...] = (
+    "_password",
+    "_passwd",
+    "_secret",
+    "_token",
+    "_api_key",
+    "_apikey",
+    "_private_key",
+    "_signing_key",
+    "_auth",
+    "_cookie",
+    "_credential",
+    "_credentials",
+)
+
+DEFAULT_REDACT_ALLOWLIST_KEYS: tuple[str, ...] = (
+    "page_token",
+    "next_page_token",
+    "prev_page_token",
+    "previous_page_token",
+    "pagination_token",
+    "continuation_token",
+    "sync_token",
+    "cursor_token",
+    "next_token",
+    "idempotency_token",
+    "design_token",
+    "cancel_token",
+    "cancellation_token",
+)
+
 DEFAULT_REDACT_PATTERNS: tuple[str, ...] = (
-    r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*",
+    # HTTP Bearer tokens (requires >=10 chars with a digit/symbol, or >=20 token chars,
+    # avoiding false positives on English prose like "bearer of good news").
+    r"(?i)\bbearer\s+(?:(?=[A-Za-z0-9\-._~+/=]*[0-9\-._~+/=])[A-Za-z0-9\-._~+/]{10,}=*|[A-Za-z0-9\-._~+/]{20,}=*)(?![A-Za-z0-9\-._~+/=])",
+    # HTTP Basic auth base64 credentials (avoids matching plain English like "basic setup").
+    r"(?:(?i:authorization\s*:\s*basic)|Basic)\s+(?=(?:[A-Za-z0-9+/]*[0-9+/=]|[a-z][A-Za-z0-9+/]*[A-Z]|[A-Z]{2,}[a-z]))[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])",
+    # URL embedded credentials (redacts user:pass inside scheme://user:pass@host).
+    r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)",
+    # Stripe API & webhook keys
     r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b",
-    r"\bsk-(?:or-v1|proj|ant)-[A-Za-z0-9\-_]{20,}\b",
+    r"\bwhsec_[A-Za-z0-9]{16,}\b",
+    # OpenAI / Anthropic / OpenRouter keys (scoped and classic sk-*)
+    r"\bsk-(?:(?:or-v1|proj|ant|svcacct)-[A-Za-z0-9\-_]{20,}|[A-Za-z0-9]{32,})(?![A-Za-z0-9_-])",
+    # GitHub personal / fine-grained tokens
     r"\bgh[pousr]_[A-Za-z0-9]{20,}\b",
     r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
-    r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b",
-    r"\bAIza[0-9A-Za-z\-_]{35}\b",
+    # Slack tokens
+    r"\bxox[baprs]-[A-Za-z0-9\-]{10,}(?![A-Za-z0-9_-])",
+    # Google API keys
+    r"\bAIza[0-9A-Za-z\-_]{35}(?![A-Za-z0-9_-])",
+    # AWS access key IDs
     r"\bAKIA[0-9A-Z]{16}\b",
-    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+    # JWTs
+    r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])",
+    # PEM private keys
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
 )
 
@@ -279,8 +327,28 @@ class RedactionPolicy(BaseModel):
     enabled: bool = True
     replacement: str = "[REDACTED]"
     redact_keys: list[str] = Field(default_factory=lambda: list(DEFAULT_REDACT_KEYS))
+    redact_suffixes: list[str] = Field(default_factory=lambda: list(DEFAULT_REDACT_SUFFIXES))
+    allowlist_keys: list[str] = Field(default_factory=lambda: list(DEFAULT_REDACT_ALLOWLIST_KEYS))
     redact_patterns: list[str] = Field(default_factory=lambda: list(DEFAULT_REDACT_PATTERNS))
     block_outbox_if_redacted: bool = True
+
+    @model_validator(mode="after")
+    def _validate_redaction_policy(self) -> RedactionPolicy:
+        # When callers explicitly narrow redact_keys without specifying redact_suffixes,
+        # do not silently apply built-in suffix rules that contradict their custom key list.
+        if (
+            "redact_keys" in self.model_fields_set
+            and "redact_suffixes" not in self.model_fields_set
+        ):
+            self.redact_suffixes = []
+        for idx, pattern in enumerate(self.redact_patterns):
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(
+                    f"Invalid regex in redaction.redact_patterns[{idx}] ({pattern!r}): {exc}"
+                ) from exc
+        return self
 
 
 class ToolPolicy(BaseModel):
@@ -307,6 +375,15 @@ class ToolPolicy(BaseModel):
                 self.execution_mode = ExecutionMode.IMMEDIATE
 
         if (
+            self.tier != ReversibilityTier.IRREVERSIBLE
+            and self.execution_mode == ExecutionMode.DEFER_UNTIL_COMMIT
+        ):
+            raise ValueError(
+                f"Tool with tier '{self.tier.value}' cannot use execution_mode "
+                "'defer_until_commit'; only 'irreversible' tools support Outbox deferral."
+            )
+
+        if (
             self.tier in (ReversibilityTier.REVERSIBLE, ReversibilityTier.COMPENSATABLE)
             and not self.compensate_with
         ):
@@ -326,6 +403,13 @@ class SagaManifest(BaseModel):
     retry: RetryPolicy = Field(default_factory=RetryPolicy)
     redaction: RedactionPolicy = Field(default_factory=RedactionPolicy)
     tools: dict[str, ToolPolicy] = Field(default_factory=dict)
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def _coerce_version(cls, value: Any) -> Any:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        return value
 
     def resolve_tool(self, tool_name: str) -> ToolPolicy | None:
         """Look up a tool policy by exact name."""
@@ -355,6 +439,7 @@ class RollbackResult(BaseModel):
 
     transaction: Transaction
     discarded_outbox: list[OutboxItem] = Field(default_factory=list)
+    already_dispatched_outbox: list[OutboxItem] = Field(default_factory=list)
     compensated_steps: list[Step] = Field(default_factory=list)
     dlq_items: list[DeadLetterItem] = Field(default_factory=list)
     skipped_steps: list[Step] = Field(default_factory=list)
@@ -365,6 +450,7 @@ class TransactionDiff(BaseModel):
 
     transaction: Transaction
     mutations: list[Step] = Field(default_factory=list)
+    immediate_irreversible: list[Step] = Field(default_factory=list)
     staged_outbox: list[OutboxItem] = Field(default_factory=list)
     read_only_count: int = 0
     failed_steps: list[Step] = Field(default_factory=list)

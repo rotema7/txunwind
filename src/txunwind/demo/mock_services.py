@@ -50,8 +50,9 @@ tools:
       invoice_id: "$.output.invoice_id"
 
   billing.void_invoice:
-    tier: read_only
-    description: Void an open invoice during compensation.
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Void an open invoice (deferred if called directly; invoked directly on rollback).
 
   billing.capture_payment:
     tier: compensatable
@@ -61,8 +62,9 @@ tools:
       payment_id: "$.output.payment_id"
 
   billing.refund_payment:
-    tier: read_only
-    description: Refund a captured payment during compensation.
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Refund a captured payment (deferred if called directly; invoked directly on rollback).
 
   tickets.create_issue:
     tier: reversible
@@ -72,8 +74,9 @@ tools:
       issue_id: "$.output.id"
 
   tickets.delete_issue:
-    tier: read_only
-    description: Delete an onboarding ticket during rollback.
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Delete an onboarding ticket (deferred if called directly; invoked directly on rollback).
 
   email.send_email:
     tier: irreversible

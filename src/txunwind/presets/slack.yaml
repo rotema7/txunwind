@@ -16,6 +16,7 @@ tools:
 
   slack.add_reaction:
     tier: reversible
+    dedupe_within_tx: return_cached
     description: Add an emoji reaction (removed on rollback).
     compensate_with: slack.remove_reaction
     arg_mapping:
@@ -23,6 +24,18 @@ tools:
       timestamp: "$.input.timestamp"
       name: "$.input.name"
 
+  slack.remove_reaction:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Remove an emoji reaction (re-added on rollback).
+    compensate_with: slack.add_reaction
+    arg_mapping:
+      channel: "$.input.channel"
+      timestamp: "$.input.timestamp"
+      name: "$.input.name"
+
+  # Assumes get_channel_info returns unwrapped channel fields; for raw Slack
+  # conversations.info envelopes, override topic to "$.pre_state.channel.topic.value".
   slack.set_channel_topic:
     tier: reversible
     description: Update channel topic with pre-state capture to restore prior topic.

@@ -10,6 +10,10 @@ tools:
     tier: read_only
     description: Retrieve an invoice record.
 
+  stripe.get_subscription:
+    tier: read_only
+    description: Retrieve a subscription record.
+
   stripe.get_payment_intent:
     tier: read_only
     description: Retrieve a payment intent.
@@ -22,6 +26,7 @@ tools:
     arg_mapping:
       customer_id: "$.output.id"
 
+  # Note: adapt arg_mapping fields if your MCP server omits nullable keys from get_customer.
   stripe.update_customer:
     tier: reversible
     description: Update customer metadata with automatic pre-state capture.
@@ -35,11 +40,12 @@ tools:
       name: "$.pre_state.name"
       email: "$.pre_state.email"
 
+  # Draft invoices are deleted via delete_invoice (only finalized/open invoices can be voided).
   stripe.create_invoice:
-    tier: compensatable
+    tier: reversible
     dedupe_within_tx: return_cached
-    description: Create a draft invoice (voided on rollback).
-    compensate_with: stripe.void_invoice
+    description: Create a draft invoice (deleted on rollback).
+    compensate_with: stripe.delete_invoice
     arg_mapping:
       invoice_id: "$.output.id"
 
@@ -50,6 +56,14 @@ tools:
     compensate_with: stripe.cancel_subscription
     arg_mapping:
       subscription_id: "$.output.id"
+
+  stripe.create_payment_intent:
+    tier: compensatable
+    dedupe_within_tx: return_cached
+    description: Create a payment intent (canceled on rollback).
+    compensate_with: stripe.cancel_payment_intent
+    arg_mapping:
+      payment_intent_id: "$.output.id"
 
   stripe.create_charge:
     tier: compensatable
@@ -63,6 +77,11 @@ tools:
     tier: irreversible
     execution_mode: defer_until_commit
     description: Finalize and issue an invoice (deferred until transaction commit).
+
+  stripe.void_invoice:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Void a finalized open invoice (deferred until transaction commit).
 
   stripe.create_payout:
     tier: irreversible

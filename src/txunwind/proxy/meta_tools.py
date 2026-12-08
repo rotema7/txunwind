@@ -15,7 +15,7 @@ META_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
-def get_meta_tool_definitions() -> list[dict[str, Any]]:
+def get_meta_tool_definitions(*, dry_run_default: bool = False) -> list[dict[str, Any]]:
     """Return MCP tool definitions for transaction lifecycle control."""
     return [
         {
@@ -24,6 +24,12 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
                 "Begin a new txunwind Saga transaction for the current session. "
                 "Supports dry_run mode to stage irreversible actions for approval before commit."
             ),
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "idempotentHint": False,
+                "openWorldHint": False,
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -33,7 +39,7 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "dry_run": {
                         "type": "boolean",
-                        "default": False,
+                        "default": dry_run_default,
                         "description": "When true, hold irreversible actions until explicit commit.",
                     },
                     "max_steps": {
@@ -55,6 +61,12 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
                 "Preview executed mutations, planned rollback actions, and staged irreversible "
                 "Outbox calls before committing a transaction."
             ),
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -70,6 +82,12 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Commit a transaction and flush all staged irreversible Outbox actions."
             ),
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "idempotentHint": False,
+                "openWorldHint": True,
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -91,6 +109,12 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
                 "Discard all staged irreversible Outbox actions and execute LIFO compensating "
                 "actions for completed reversible/compensatable steps."
             ),
+            "annotations": {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "idempotentHint": True,
+                "openWorldHint": True,
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -110,6 +134,12 @@ def get_meta_tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Inspect a transaction's current status, WAL steps, Outbox items, and DLQ entries."
             ),
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {

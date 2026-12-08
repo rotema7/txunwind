@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from txunwind.sdk.client import ActiveTransaction, Saga, TransactionHandle
-from txunwind.sdk.decorators import saga_tool
+from txunwind.sdk.decorators import get_active_transaction, saga_tool
 
 __all__ = [
     "ActiveTransaction",
     "Saga",
     "TransactionHandle",
+    "get_active_transaction",
     "saga_tool",
 ]

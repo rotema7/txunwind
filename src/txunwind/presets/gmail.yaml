@@ -22,10 +22,34 @@ tools:
     arg_mapping:
       draft_id: "$.output.id"
 
+  gmail.update_draft:
+    tier: reversible
+    description: Update an email draft with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: gmail.get_draft
+      arg_mapping:
+        draft_id: "$.input.draft_id"
+    compensate_with: gmail.update_draft
+    arg_mapping:
+      draft_id: "$.input.draft_id"
+      to: "$.pre_state.to"
+      subject: "$.pre_state.subject"
+      body: "$.pre_state.body"
+
   gmail.add_label:
     tier: reversible
+    dedupe_within_tx: return_cached
     description: Apply a label to a message (removed on rollback).
     compensate_with: gmail.remove_label
+    arg_mapping:
+      message_id: "$.input.message_id"
+      label_id: "$.input.label_id"
+
+  gmail.remove_label:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Remove a label from a message (re-applied on rollback).
+    compensate_with: gmail.add_label
     arg_mapping:
       message_id: "$.input.message_id"
       label_id: "$.input.label_id"

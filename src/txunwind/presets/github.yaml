@@ -64,8 +64,27 @@ tools:
       pull_number: "$.output.number"
       state: "closed"
 
+  github.update_pull_request:
+    tier: reversible
+    description: Update a pull request with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: github.get_pull_request
+      arg_mapping:
+        owner: "$.input.owner"
+        repo: "$.input.repo"
+        pull_number: "$.input.pull_number"
+    compensate_with: github.update_pull_request
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      pull_number: "$.input.pull_number"
+      title: "$.pre_state.title"
+      body: "$.pre_state.body"
+      state: "$.pre_state.state"
+
   github.add_issue_comment:
     tier: reversible
+    dedupe_within_tx: return_cached
     description: Post an issue comment (deleted on rollback).
     compensate_with: github.delete_issue_comment
     arg_mapping:

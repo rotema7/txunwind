@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
 from txunwind.models import RedactionPolicy
 from txunwind.redaction import Redactor
 
@@ -53,8 +58,20 @@ def test_custom_redaction_policy_and_disable_flag() -> None:
             replacement="<MASKED>",
         )
     )
-    cleaned, paths = custom.redact_dict({"customer_email": "a@b.com", "memo": "Ref CUST-123456"})
-    assert cleaned == {"customer_email": "<MASKED>", "memo": "Ref <MASKED>"}
+    cleaned, paths = custom.redact_dict(
+        {
+            "customer_email": "a@b.com",
+            "memo": "Ref CUST-123456",
+            "page_token": "p2",
+            "require_auth": False,
+        }
+    )
+    assert cleaned == {
+        "customer_email": "<MASKED>",
+        "memo": "Ref <MASKED>",
+        "page_token": "p2",
+        "require_auth": False,
+    }
     assert len(paths) == 2
 
     disabled = Redactor(RedactionPolicy(enabled=False))
@@ -62,3 +79,73 @@ def test_custom_redaction_policy_and_disable_flag() -> None:
     out, out_paths = disabled.redact_dict(raw)
     assert out == raw
     assert out_paths == []
+
+
+def test_redaction_no_false_positives_on_prose_pagination_and_booleans() -> None:
+    redactor = Redactor()
+    payload = {
+        "body": "I am the bearer of good news. Follow the basic setup instructions.",
+        "page_token": "cursor_page_2",
+        "next_page_token": "np_42",
+        "require_auth": False,
+        "has_password": True,
+        "api_key": "",
+    }
+    cleaned, paths = redactor.redact_dict(payload)
+    assert cleaned == payload
+    assert paths == []
+
+    # Embedded secrets inside allowlisted keys must STILL be redacted by pattern!
+    leaky, leaky_paths = redactor.redact_dict({"page_token": "sk_live_1234567890abcdef1234"})
+    assert leaky["page_token"] == "[REDACTED]"
+    assert leaky_paths == ["$.page_token"]
+
+
+def test_redaction_catches_basic_urls_classic_openai_whsec_hyphen_jwt_and_objects() -> None:
+    class CredModel(BaseModel):
+        id: str
+        api_key: str
+
+    @dataclass
+    class CredDC:
+        url: str
+
+    class CustomObj:
+        def __str__(self) -> str:
+            return "secret=sk_live_1234567890abcdef1234"
+
+    redactor = Redactor()
+    cases = {
+        "basic": "Authorization: Basic dXNlcjpwYXNz",
+        "url": "postgres://admin:SuperSecret123@db.internal/prod",
+        "openai": "sk-1234567890abcdefghijklmnopqrstuvwxyz123456789012",
+        "whsec": "whsec_1234567890abcdefghijklmnop",
+        "jwt_hyphen": "eyJaaaaaaaaaa.bbbbbbbbbb.123456789-",
+    }
+    for name, text in cases.items():
+        cleaned, changed = redactor.redact_text(text)
+        assert changed is True, f"Expected {name} to be redacted, got {cleaned!r}"
+        assert "[REDACTED]" in cleaned
+
+    # Hostname preserved for URL credential redaction
+    url_clean, _ = redactor.redact_text(cases["url"])
+    assert url_clean == "postgres://[REDACTED]@db.internal/prod"
+
+    # Non-dict / non-str containers (bytes, set, BaseModel, dataclass, arbitrary object)
+    structured, paths = redactor.redact_dict(
+        {
+            "raw_bytes": b"sk_live_1234567890abcdef1234",
+            "tag_set": {"sk_live_1234567890abcdef1234"},
+            "model": CredModel(id="1", api_key="sk_live_1234567890abcdef1234"),
+            "dc": CredDC(url="https://u:p@example.com/v1"),
+            "obj": CustomObj(),
+        }
+    )
+    assert "sk_live_" not in str(structured)
+    assert "u:p" not in str(structured)
+    assert len(paths) == 5
+
+
+def test_invalid_redact_pattern_rejected_by_policy_validation() -> None:
+    with pytest.raises(ValidationError, match="Invalid regex"):
+        RedactionPolicy(redact_patterns=["[unclosed"])

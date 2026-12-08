@@ -10,8 +10,9 @@ Supported syntax:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from txunwind.errors import JsonPathError
@@ -30,8 +31,9 @@ class _IndexToken:
 _Token = _KeyToken | _IndexToken
 
 
-def parse_jsonpath(expr: str) -> list[_Token]:
-    """Parse a bounded JSONPath expression into traversal tokens.
+@lru_cache(maxsize=1024)
+def parse_jsonpath(expr: str) -> tuple[_Token, ...]:
+    """Parse a bounded JSONPath expression into cached traversal tokens.
 
     Raises:
         JsonPathError: If syntax is malformed or uses unsupported operators.
@@ -57,6 +59,11 @@ def parse_jsonpath(expr: str) -> list[_Token]:
                 )
             start = pos
             while pos < length and expr[pos] not in ".[":
+                if expr[pos] in "]'\"\t\n\r ":
+                    raise JsonPathError(
+                        f"Invalid character {expr[pos]!r} in dot segment of JSONPath: {expr!r}. "
+                        "Use quoted bracket notation for special keys, e.g. $['a b']."
+                    )
                 pos += 1
             key = expr[start:pos]
             if not key or key == "*":
@@ -106,7 +113,7 @@ def parse_jsonpath(expr: str) -> list[_Token]:
                 f"Unexpected character {ch!r} at position {pos} in JSONPath: {expr!r}"
             )
 
-    return tokens
+    return tuple(tokens)
 
 
 def resolve_jsonpath(context: Mapping[str, Any], expr: str) -> Any:
@@ -129,7 +136,7 @@ def resolve_jsonpath(context: Mapping[str, Any], expr: str) -> Any:
             current = current[token.key]
             traversed = f"{traversed}.{token.key}"
         else:
-            if not isinstance(current, list):
+            if not isinstance(current, (list, tuple)):
                 raise JsonPathError(
                     f"Cannot index [{token.index}] on non-list value at {traversed} "
                     f"(expression: {expr!r})"
@@ -145,19 +152,31 @@ def resolve_jsonpath(context: Mapping[str, Any], expr: str) -> Any:
     return current
 
 
-def validate_mapping_expressions(mapping: Any) -> None:
+def validate_mapping_expressions(
+    mapping: Any,
+    *,
+    allowed_roots: Collection[str] | None = None,
+) -> None:
     """Recursively validate every JSONPath expression inside an arg_mapping structure."""
     if isinstance(mapping, str):
         if mapping.startswith("$$"):
             return
         if mapping.startswith("$"):
-            parse_jsonpath(mapping)
+            tokens = parse_jsonpath(mapping)
+            if allowed_roots is not None and tokens:
+                first = tokens[0]
+                if not isinstance(first, _KeyToken) or first.key not in allowed_roots:
+                    valid = ", ".join(sorted(allowed_roots))
+                    found = first.key if isinstance(first, _KeyToken) else f"[{first.index}]"
+                    raise JsonPathError(
+                        f"Invalid JSONPath root {found!r} in {mapping!r}; expected one of: {valid}."
+                    )
     elif isinstance(mapping, Mapping):
         for value in mapping.values():
-            validate_mapping_expressions(value)
+            validate_mapping_expressions(value, allowed_roots=allowed_roots)
     elif isinstance(mapping, list):
         for item in mapping:
-            validate_mapping_expressions(item)
+            validate_mapping_expressions(item, allowed_roots=allowed_roots)
 
 
 def resolve_arg_mapping(mapping: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:

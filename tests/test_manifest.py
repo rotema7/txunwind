@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from txunwind.errors import ManifestError
-from txunwind.manifest import load_manifest, load_manifest_from_yaml
+from txunwind.manifest import load_manifest, load_manifest_from_dict, load_manifest_from_yaml
 from txunwind.models import ExecutionMode, ReversibilityTier, UnclassifiedToolPolicy
 
 if TYPE_CHECKING:
@@ -121,3 +121,99 @@ def test_circular_extends_raises(tmp_path: Path) -> None:
     b.write_text('version: "1"\nextends:\n  - ./a.yaml\n', encoding="utf-8")
     with pytest.raises(ManifestError, match="Circular"):
         load_manifest(a)
+
+
+def test_unquoted_integer_version_and_no_caller_dict_mutation() -> None:
+    manifest = load_manifest_from_yaml("version: 1\ntools: {}\n")
+    assert manifest.version == "1"
+
+    raw = {"version": 1, "extends": [], "tools": {}}
+    load_manifest_from_dict(raw)
+    assert "extends" in raw
+
+
+def test_manifest_rejects_invalid_defer_mode_bad_regex_and_invalid_jsonpath_roots() -> None:
+    with pytest.raises(ManifestError, match="defer_until_commit"):
+        load_manifest_from_yaml(
+            """
+version: 1
+tools:
+  t:
+    tier: reversible
+    execution_mode: defer_until_commit
+    compensate_with: u
+"""
+        )
+
+    with pytest.raises(ManifestError, match="Invalid regex"):
+        load_manifest_from_yaml('version: 1\nredaction:\n  redact_patterns: ["[bad"]\n')
+
+    with pytest.raises(ManifestError, match="Invalid JSONPath root"):
+        load_manifest_from_yaml(
+            """
+version: 1
+tools:
+  crm.create:
+    tier: reversible
+    compensate_with: crm.delete
+    arg_mapping:
+      id: "$.deal_id"
+"""
+        )
+
+    with pytest.raises(ManifestError, match="Invalid JSONPath root"):
+        load_manifest_from_yaml(
+            """
+version: 1
+tools:
+  crm.update:
+    tier: reversible
+    pre_fetch:
+      tool: crm.get
+      arg_mapping:
+        id: "$.output.id"
+    compensate_with: crm.update
+"""
+        )
+
+
+def test_extends_tool_override_replaces_arg_mapping_and_tier_cleanly(tmp_path: Path) -> None:
+    base = tmp_path / "base.yaml"
+    base.write_text(
+        """
+version: 1
+tools:
+  a.create:
+    tier: reversible
+    compensate_with: a.delete
+    arg_mapping:
+      id: "$.output.id"
+      stale_key: "$.input.old"
+  a.update:
+    tier: reversible
+    compensate_with: a.update
+    arg_mapping:
+      id: "$.input.id"
+""",
+        encoding="utf-8",
+    )
+    child = tmp_path / "child.yaml"
+    child.write_text(
+        """
+version: 1
+extends:
+  - ./base.yaml
+tools:
+  a.create:
+    arg_mapping:
+      id: "$.output.new_id"
+  a.update:
+    tier: read_only
+""",
+        encoding="utf-8",
+    )
+    manifest = load_manifest(child)
+    assert manifest.tools["a.create"].arg_mapping == {"id": "$.output.new_id"}
+    assert manifest.tools["a.update"].tier == ReversibilityTier.READ_ONLY
+    assert manifest.tools["a.update"].compensate_with is None
+    assert manifest.tools["a.update"].arg_mapping == {}

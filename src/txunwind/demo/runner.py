@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from rich import box
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -17,9 +19,6 @@ from txunwind.engine import SagaEngine
 from txunwind.errors import ToolExecutionError
 from txunwind.models import RollbackResult, TransactionMode
 from txunwind.store.sqlite import SQLiteWALStore
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 @dataclass(slots=True)
@@ -85,10 +84,12 @@ async def run_demo_async(
             "crm.update_deal",
             {"deal_id": "deal_acme_42", "stage": "closed_won"},
         )
+        prev_stage = r1.step.pre_state.get("stage") if isinstance(r1.step.pre_state, dict) else None
         out.print(
             "  [bold green]✓ Step 1[/bold green] [bold]crm.update_deal[/bold] "
             "[green](reversible + pre_fetch)[/green]\n"
-            f"           pre_state=[dim]{r1.step.pre_state}[/dim] → stage='closed_won'"
+            f"           deal_acme_42: stage=[dim]{escape(repr(prev_stage))}[/dim] → "
+            "[bold]'closed_won'[/bold] (pre_state captured)"
         )
 
         # Step 2: Compensatable invoice creation
@@ -143,11 +144,26 @@ async def run_demo_async(
             engine.pause_for_approval(tx.tx_id)
             out.print()
             render_diff(out, engine.diff(tx.tx_id))
+            demo_db_flag = f" --db {db_path}" if Path(db_path) != Path(".txunwind/demo.db") else ""
+            state_flag = (
+                f" --state-file {state_file}"
+                if Path(state_file) != Path(".txunwind/demo_state.json")
+                else ""
+            )
+            out.print("\n[bold yellow]Paused for human approval.[/bold yellow]")
             out.print(
-                f"\n[bold yellow]Paused for human approval.[/bold yellow]\n"
-                f"  Inspect:  [cyan]txunwind diff {tx.tx_id} --db {db_path}[/cyan]\n"
-                f"  Commit:   [green]txunwind commit {tx.tx_id} --db {db_path} --demo[/green]\n"
-                f"  Rollback: [magenta]txunwind rollback {tx.tx_id} --db {db_path} --demo[/magenta]\n"
+                f"  Inspect:  [cyan]txunwind diff {tx.tx_id} --db {escape(str(db_path))}[/cyan]",
+                soft_wrap=True,
+            )
+            out.print(
+                f"  Commit:   [green]txunwind commit {tx.tx_id} --demo"
+                f"{escape(demo_db_flag)}{escape(state_flag)}[/green]",
+                soft_wrap=True,
+            )
+            out.print(
+                f"  Rollback: [magenta]txunwind rollback {tx.tx_id} --demo"
+                f"{escape(demo_db_flag)}{escape(state_flag)}[/magenta]\n",
+                soft_wrap=True,
             )
             return DemoOutcome(
                 tx_id=tx.tx_id,
@@ -172,7 +188,7 @@ async def run_demo_async(
             out.print(
                 "\n  [bold red]✗ Step 5[/bold red] [bold]billing.capture_payment[/bold] "
                 "[bold red]FAILED (Agent hallucinated account_id)[/bold red]\n"
-                f"           [red]{exc}[/red]"
+                f"           [red]{escape(str(exc))}[/red]"
             )
 
         # Trigger automatic Outbox discard + LIFO rollback
@@ -186,13 +202,13 @@ async def run_demo_async(
 
         for item in rollback_res.discarded_outbox:
             out.print(
-                f"  [yellow]🗑 Discarded Outbox[/yellow]  [bold]{item.tool_name}[/bold] "
-                f"({item.receipt_id}) — [green]customer email was NEVER sent[/green]"
+                f"  [yellow]🗑 Discarded Outbox[/yellow]  [bold]{escape(item.tool_name)}[/bold] "
+                f"({escape(item.receipt_id)}) — [green]customer email was NEVER sent[/green]"
             )
         for step in rollback_res.compensated_steps:
             out.print(
                 f"  [cyan]↩ Unwound Step {step.step_index}[/cyan]   "
-                f"[bold]{step.compensation_tool}[/bold]({step.compensation_args})"
+                f"[bold]{escape(step.compensation_tool or '')}[/bold]({escape(repr(step.compensation_args))})"
             )
 
         after_state = workspace.snapshot()
@@ -227,9 +243,15 @@ async def run_demo_async(
         out.print(summary)
         out.print(
             f"\n[bold green]✓ Transaction {tx.tx_id} cleanly rolled back.[/bold green] "
-            "Zero external damage.\n"
-            f"  Inspect WAL: [cyan]txunwind status {tx.tx_id} --db {db_path}[/cyan]\n"
-            f"  Try dry-run: [cyan]txunwind demo --dry-run[/cyan]\n"
+            "Zero external damage."
+        )
+        out.print(
+            f"  Inspect WAL: [cyan]txunwind status {tx.tx_id} --db {escape(str(db_path))}[/cyan]",
+            soft_wrap=True,
+        )
+        out.print(
+            "  Try dry-run: [cyan]txunwind demo --dry-run[/cyan]\n",
+            soft_wrap=True,
         )
 
         return DemoOutcome(

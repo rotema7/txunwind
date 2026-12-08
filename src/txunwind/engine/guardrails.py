@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 from txunwind.errors import GuardrailViolationError
 from txunwind.models import ExecutionMode, ReversibilityTier, ToolPolicy, Transaction, utc_now
 
@@ -10,13 +12,16 @@ def check_guardrails(
     tx: Transaction,
     policy: ToolPolicy,
     *,
-    staged_outbox_count: int,
+    staged_outbox_count: int = 0,
 ) -> None:
     """Validate transaction limits before executing or staging the next step."""
     limits = tx.limits
 
     if limits.timeout_seconds is not None:
-        elapsed = (utc_now() - tx.created_at).total_seconds()
+        created_at = tx.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=UTC)
+        elapsed = (utc_now() - created_at).total_seconds()
         if elapsed > limits.timeout_seconds:
             raise GuardrailViolationError(
                 tx.tx_id,

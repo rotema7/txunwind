@@ -7,11 +7,18 @@ import json
 import os
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from txunwind.errors import TransactionNotFoundError
+from txunwind.errors import (
+    DLQItemNotFoundError,
+    GuardrailViolationError,
+    TransactionNotFoundError,
+    TransactionStateError,
+    TxUnwindError,
+)
+from txunwind.idempotency import _normalize_for_json
 from txunwind.models import (
     DeadLetterItem,
     DLQStatus,
@@ -27,9 +34,12 @@ from txunwind.models import (
     TxEvent,
     utc_now,
 )
-from txunwind.store.base import WALStore
+from txunwind.store.base import _UNSET, WALStore
 
-SCHEMA_VERSION = 1
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterator
+
+SCHEMA_VERSION = 2
 
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -137,9 +147,42 @@ CREATE TABLE IF NOT EXISTS tx_events (
 CREATE INDEX IF NOT EXISTS idx_events_tx ON tx_events(tx_id, event_id ASC);
 """
 
+_SCHEMA_V2_INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_tx_created ON transactions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tx_status_created ON transactions(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tx_session_status_created
+    ON transactions(session_id, status, created_at DESC)
+    WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_steps_tx_fp_status
+    ON steps(tx_id, call_fingerprint, status, step_index ASC);
+CREATE INDEX IF NOT EXISTS idx_steps_tx_tier_status
+    ON steps(tx_id, tier, status);
+CREATE INDEX IF NOT EXISTS idx_steps_inflight
+    ON steps(status)
+    WHERE status IN ('pending', 'pre_fetching', 'executing');
+CREATE INDEX IF NOT EXISTS idx_steps_compensating
+    ON steps(status)
+    WHERE status = 'compensating';
+CREATE INDEX IF NOT EXISTS idx_dlq_tx_status_created
+    ON dead_letter_queue(tx_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_outbox_dispatching
+    ON outbox_items(status)
+    WHERE status = 'dispatching';
+CREATE INDEX IF NOT EXISTS idx_tx_committing
+    ON transactions(status)
+    WHERE status = 'committing';
+"""
+
 
 def _dumps(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"), sort_keys=True, default=str)
+    normalized = _normalize_for_json(value)
+    return json.dumps(
+        normalized,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+        default=str,
+    )
 
 
 def _dumps_opt(value: Any) -> str | None:
@@ -184,23 +227,33 @@ def _parse_opt_dt(raw: str | None) -> datetime | None:
 class SQLiteWALStore(WALStore):
     """Thread-safe SQLite WAL-mode storage implementation."""
 
-    def __init__(self, db_path: str | Path = ".txunwind/txunwind.db") -> None:
+    def __init__(
+        self,
+        db_path: str | Path = ".txunwind/txunwind.db",
+        *,
+        synchronous: Literal["NORMAL", "FULL"] = "NORMAL",
+    ) -> None:
+        sync_upper = synchronous.upper()
+        if sync_upper not in ("NORMAL", "FULL"):
+            raise ValueError(f"synchronous must be 'NORMAL' or 'FULL', got {synchronous!r}")
+        self._synchronous: Literal["NORMAL", "FULL"] = "FULL" if sync_upper == "FULL" else "NORMAL"
         self.db_path = str(db_path)
         self._lock = threading.RLock()
+        self._tx_depth = 0
+        self._sidecars_chmodded = False
         self._is_memory = self.db_path == ":memory:"
         if not self._is_memory:
             path = Path(self.db_path).expanduser().resolve()
             path.parent.mkdir(parents=True, exist_ok=True)
             self.db_path = str(path)
 
-        existed = not self._is_memory and Path(self.db_path).exists()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # Use explicit transaction management (isolation_level=None) so batching with
+        # BEGIN IMMEDIATE is deterministic and read queries never trigger implicit transactions.
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._configure_connection()
         self.initialize()
-        if not self._is_memory and not existed and os.name == "posix":
-            with contextlib.suppress(OSError):
-                os.chmod(self.db_path, 0o600)
+        self._chmod_db_files()
 
     def __enter__(self) -> SQLiteWALStore:
         return self
@@ -208,34 +261,88 @@ class SQLiteWALStore(WALStore):
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _chmod_db_files(self) -> None:
+        if self._is_memory or os.name != "posix":
+            self._sidecars_chmodded = True
+            return
+        targets = (self.db_path, f"{self.db_path}-wal", f"{self.db_path}-shm")
+        all_exist = True
+        for target in targets:
+            if os.path.exists(target):
+                with contextlib.suppress(OSError):
+                    os.chmod(target, 0o600)
+            else:
+                all_exist = False
+        if all_exist:
+            self._sidecars_chmodded = True
+
     def _configure_connection(self) -> None:
         with self._lock:
             self._conn.execute("PRAGMA foreign_keys = ON;")
             self._conn.execute("PRAGMA busy_timeout = 5000;")
+            self._conn.execute("PRAGMA temp_store = MEMORY;")
             if not self._is_memory:
-                self._conn.execute("PRAGMA journal_mode = WAL;")
-                self._conn.execute("PRAGMA synchronous = FULL;")
+                row = self._conn.execute("PRAGMA journal_mode;").fetchone()
+                cur_mode = str(row[0]).lower() if row else ""
+                if cur_mode != "wal":
+                    self._conn.execute("PRAGMA journal_mode = WAL;")
+                self._conn.execute(f"PRAGMA synchronous = {self._synchronous};")
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Run one or more SQLite operations inside a single atomic BEGIN IMMEDIATE transaction."""
+        with self._lock:
+            is_outer = self._tx_depth == 0
+            if is_outer:
+                self._conn.execute("BEGIN IMMEDIATE;")
+            self._tx_depth += 1
+            try:
+                yield
+            except BaseException:
+                self._tx_depth -= 1
+                if is_outer:
+                    with contextlib.suppress(sqlite3.Error):
+                        self._conn.execute("ROLLBACK;")
+                raise
+            else:
+                self._tx_depth -= 1
+                if is_outer:
+                    self._conn.execute("COMMIT;")
+                    if not self._sidecars_chmodded:
+                        self._chmod_db_files()
+
+    def _current_schema_version(self) -> int:
+        try:
+            row = self._conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
+        except sqlite3.OperationalError:
+            return 0
+        return int(row["v"]) if row and row["v"] is not None else 0
 
     def initialize(self) -> None:
         with self._lock:
-            self._conn.executescript(_SCHEMA_V1)
-            row = self._conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
-            current = int(row["v"]) if row and row["v"] is not None else 0
-            if current < SCHEMA_VERSION:
-                with self._conn:
-                    self._conn.execute(
-                        "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                        (SCHEMA_VERSION, utc_now().isoformat()),
-                    )
+            # Fast read-only check avoids acquiring a write/DDL lock on already-migrated DBs.
+            current = self._current_schema_version()
+            if current >= SCHEMA_VERSION:
+                return
+            if current < 1:
+                self._conn.executescript(_SCHEMA_V1)
+            if current < 2:
+                self._conn.executescript(_SCHEMA_V2_INDEXES)
+            with self.transaction():
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (SCHEMA_VERSION, utc_now().isoformat()),
+                )
 
     def close(self) -> None:
         with self._lock:
+            self._chmod_db_files()
             self._conn.close()
 
     # --- Transactions ---
 
     def create_transaction(self, tx: Transaction) -> Transaction:
-        with self._lock, self._conn:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO transactions (
@@ -307,13 +414,13 @@ class SQLiteWALStore(WALStore):
 
     def update_transaction(self, tx: Transaction) -> Transaction:
         tx.updated_at = utc_now()
-        with self._lock, self._conn:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 UPDATE transactions
                 SET status = ?, mode = ?, session_id = ?, label = ?, limits_json = ?,
-                    step_count = ?, mutation_count = ?, metadata_json = ?, error = ?,
-                    updated_at = ?, completed_at = ?
+                    step_count = MAX(step_count, ?), mutation_count = MAX(mutation_count, ?),
+                    metadata_json = ?, error = ?, updated_at = ?, completed_at = ?
                 WHERE tx_id = ?
                 """,
                 (
@@ -335,29 +442,121 @@ class SQLiteWALStore(WALStore):
                 raise TransactionNotFoundError(tx.tx_id)
         return tx
 
-    def reserve_step_index(self, tx_id: str, *, is_mutation: bool) -> int:
+    def transition_transaction_status(
+        self,
+        tx_id: str,
+        *,
+        allowed_from: Collection[TransactionStatus],
+        new_status: TransactionStatus,
+        error: str | None = _UNSET,
+        completed_at: datetime | None = _UNSET,
+    ) -> Transaction:
+        now = utc_now().isoformat()
+        allowed_values = [s.value for s in allowed_from]
+        if not allowed_values:
+            raise TransactionStateError(
+                f"Cannot transition transaction '{tx_id}' to '{new_status.value}'."
+            )
+        placeholders = ",".join("?" for _ in allowed_values)
+        set_clauses = ["status = ?", "updated_at = ?"]
+        params: list[Any] = [new_status.value, now]
+        if error is not _UNSET:
+            set_clauses.append("error = ?")
+            params.append(error)
+        if completed_at is not _UNSET:
+            set_clauses.append("completed_at = ?")
+            params.append(_iso(completed_at))
+        params.append(tx_id)
+        params.extend(allowed_values)
+
+        with self.transaction():
+            row = self._conn.execute(
+                f"""
+                UPDATE transactions
+                SET {", ".join(set_clauses)}
+                WHERE tx_id = ? AND status IN ({placeholders})
+                RETURNING *
+                """,
+                params,
+            ).fetchone()
+            if row is not None:
+                return self._row_to_transaction(row)
+
+            existing = self._conn.execute(
+                "SELECT status FROM transactions WHERE tx_id = ?", (tx_id,)
+            ).fetchone()
+            if existing is None:
+                raise TransactionNotFoundError(tx_id)
+            raise TransactionStateError(
+                f"Cannot transition transaction '{tx_id}' from '{existing['status']}' "
+                f"to '{new_status.value}'."
+            )
+
+    def reserve_step_index(
+        self,
+        tx_id: str,
+        *,
+        is_mutation: bool,
+        max_steps: int | None = None,
+        max_mutations: int | None = None,
+    ) -> int:
         now = utc_now().isoformat()
         mut_inc = 1 if is_mutation else 0
-        with self._lock, self._conn:
+        with self.transaction():
+            where_clauses = ["tx_id = ?", "status = ?"]
+            params: list[Any] = [mut_inc, now, tx_id, TransactionStatus.ACTIVE.value]
+            if max_steps is not None:
+                where_clauses.append("step_count < ?")
+                params.append(max_steps)
+            if is_mutation and max_mutations is not None:
+                where_clauses.append("mutation_count < ?")
+                params.append(max_mutations)
+
             row = self._conn.execute(
-                """
+                f"""
                 UPDATE transactions
                 SET step_count = step_count + 1,
                     mutation_count = mutation_count + ?,
                     updated_at = ?
-                WHERE tx_id = ?
+                WHERE {" AND ".join(where_clauses)}
                 RETURNING step_count
                 """,
-                (mut_inc, now, tx_id),
+                params,
             ).fetchone()
-            if row is None:
+            if row is not None:
+                return int(row["step_count"])
+
+            existing = self._conn.execute(
+                "SELECT status, step_count, mutation_count FROM transactions WHERE tx_id = ?",
+                (tx_id,),
+            ).fetchone()
+            if existing is None:
                 raise TransactionNotFoundError(tx_id)
-            return int(row["step_count"])
+            if str(existing["status"]) != TransactionStatus.ACTIVE.value:
+                raise TransactionStateError(
+                    f"Cannot reserve step on transaction '{tx_id}' in status "
+                    f"'{existing['status']}'."
+                )
+            if max_steps is not None and int(existing["step_count"]) >= max_steps:
+                raise GuardrailViolationError(
+                    tx_id,
+                    f"max_steps limit reached ({existing['step_count']}/{max_steps})",
+                )
+            if (
+                is_mutation
+                and max_mutations is not None
+                and int(existing["mutation_count"]) >= max_mutations
+            ):
+                raise GuardrailViolationError(
+                    tx_id,
+                    f"max_mutations limit reached ({existing['mutation_count']}/{max_mutations})",
+                )
+            raise TransactionStateError(f"Failed to reserve step index for transaction '{tx_id}'.")
 
     # --- Steps ---
 
     def create_step(self, step: Step) -> Step:
-        with self._lock, self._conn:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO steps (
@@ -393,14 +592,14 @@ class SQLiteWALStore(WALStore):
         return step
 
     def update_step(self, step: Step) -> Step:
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self.transaction():
+            cur = self._conn.execute(
                 """
                 UPDATE steps
                 SET status = ?, pre_state_json = ?, output_json = ?, error = ?,
                     compensation_tool = ?, compensation_args_json = ?,
                     compensation_output_json = ?, compensation_attempts = ?,
-                    redacted_paths_json = ?, completed_at = ?
+                    redacted_paths_json = ?, started_at = ?, completed_at = ?
                 WHERE step_id = ?
                 """,
                 (
@@ -413,10 +612,13 @@ class SQLiteWALStore(WALStore):
                     _dumps_opt(step.compensation_output),
                     step.compensation_attempts,
                     _dumps(step.redacted_paths),
+                    step.started_at.isoformat(),
                     _iso(step.completed_at),
                     step.step_id,
                 ),
             )
+            if cur.rowcount == 0:
+                raise TxUnwindError(f"Step '{step.step_id}' was not found in the WAL store.")
         return step
 
     def get_step(self, step_id: str) -> Step | None:
@@ -424,14 +626,52 @@ class SQLiteWALStore(WALStore):
             row = self._conn.execute("SELECT * FROM steps WHERE step_id = ?", (step_id,)).fetchone()
         return self._row_to_step(row) if row is not None else None
 
-    def list_steps(self, tx_id: str, *, reverse: bool = False) -> list[Step]:
+    def list_steps(
+        self,
+        tx_id: str,
+        *,
+        reverse: bool = False,
+        exclude_tiers: Collection[ReversibilityTier] | None = None,
+        statuses: Collection[StepStatus] | None = None,
+    ) -> list[Step]:
         order = "DESC" if reverse else "ASC"
+        clauses = ["tx_id = ?"]
+        params: list[Any] = [tx_id]
+        if exclude_tiers:
+            tier_vals = [t.value for t in exclude_tiers]
+            clauses.append(f"tier NOT IN ({','.join('?' for _ in tier_vals)})")
+            params.extend(tier_vals)
+        if statuses:
+            status_vals = [s.value for s in statuses]
+            clauses.append(f"status IN ({','.join('?' for _ in status_vals)})")
+            params.extend(status_vals)
+        where = " AND ".join(clauses)
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT * FROM steps WHERE tx_id = ? ORDER BY step_index {order}",
-                (tx_id,),
+                f"SELECT * FROM steps WHERE {where} ORDER BY step_index {order}",
+                params,
             ).fetchall()
         return [self._row_to_step(r) for r in rows]
+
+    def count_steps(
+        self,
+        tx_id: str,
+        *,
+        tier: ReversibilityTier | None = None,
+        status: StepStatus | None = None,
+    ) -> int:
+        clauses = ["tx_id = ?"]
+        params: list[Any] = [tx_id]
+        if tier is not None:
+            clauses.append("tier = ?")
+            params.append(tier.value)
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        where = " AND ".join(clauses)
+        with self._lock:
+            row = self._conn.execute(f"SELECT COUNT(*) FROM steps WHERE {where}", params).fetchone()
+        return int(row[0]) if row is not None else 0
 
     def find_step_by_idempotency_key(self, tx_id: str, idempotency_key: str) -> Step | None:
         with self._lock:
@@ -441,55 +681,177 @@ class SQLiteWALStore(WALStore):
             ).fetchone()
         return self._row_to_step(row) if row is not None else None
 
-    def find_step_by_fingerprint(self, tx_id: str, call_fingerprint: str) -> Step | None:
+    def find_step_by_fingerprint(
+        self,
+        tx_id: str,
+        call_fingerprint: str,
+        *,
+        include_inflight: bool = False,
+    ) -> Step | None:
+        statuses: tuple[str, ...]
+        if include_inflight:
+            statuses = (
+                StepStatus.PENDING.value,
+                StepStatus.PRE_FETCHING.value,
+                StepStatus.EXECUTING.value,
+                StepStatus.COMPLETED.value,
+                StepStatus.STAGED.value,
+            )
+        else:
+            statuses = (StepStatus.COMPLETED.value, StepStatus.STAGED.value)
+        placeholders = ",".join("?" for _ in statuses)
         with self._lock:
             row = self._conn.execute(
-                """
+                f"""
                 SELECT * FROM steps
-                WHERE tx_id = ? AND call_fingerprint = ? AND status IN (?, ?)
+                WHERE tx_id = ? AND call_fingerprint = ? AND status IN ({placeholders})
                 ORDER BY step_index ASC
                 LIMIT 1
                 """,
-                (tx_id, call_fingerprint, StepStatus.COMPLETED.value, StepStatus.STAGED.value),
+                (tx_id, call_fingerprint, *statuses),
             ).fetchone()
         return self._row_to_step(row) if row is not None else None
 
-    def mark_inflight_steps_unknown(self, tx_id: str | None = None) -> list[Step]:
-        inflight = (
-            StepStatus.PENDING.value,
-            StepStatus.PRE_FETCHING.value,
-            StepStatus.EXECUTING.value,
-        )
-        now = utc_now().isoformat()
-        with self._lock, self._conn:
-            if tx_id is not None:
-                rows = self._conn.execute(
-                    """
-                    UPDATE steps
-                    SET status = ?, error = COALESCE(error, 'Process interrupted while step was in-flight'),
-                        completed_at = COALESCE(completed_at, ?)
-                    WHERE tx_id = ? AND status IN (?, ?, ?)
-                    RETURNING *
-                    """,
-                    (StepStatus.UNKNOWN.value, now, tx_id, *inflight),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    UPDATE steps
-                    SET status = ?, error = COALESCE(error, 'Process interrupted while step was in-flight'),
-                        completed_at = COALESCE(completed_at, ?)
-                    WHERE status IN (?, ?, ?)
-                    RETURNING *
-                    """,
-                    (StepStatus.UNKNOWN.value, now, *inflight),
-                ).fetchall()
+    def claim_step_for_compensation(self, step_id: str) -> bool:
+        with self.transaction():
+            cur = self._conn.execute(
+                """
+                UPDATE steps
+                SET status = ?
+                WHERE step_id = ? AND status = ?
+                """,
+                (StepStatus.COMPENSATING.value, step_id, StepStatus.COMPLETED.value),
+            )
+            return cur.rowcount == 1
+
+    def mark_inflight_steps_unknown(
+        self,
+        tx_id: str | None = None,
+        *,
+        stale_after_seconds: float | None = None,
+    ) -> list[Step]:
+        now_dt = utc_now()
+        now = now_dt.isoformat()
+        # Use literal status values matching partial index idx_steps_inflight.
+        clauses = ["status IN ('pending', 'pre_fetching', 'executing')"]
+        params: list[Any] = [StepStatus.UNKNOWN.value, now]
+        if tx_id is not None:
+            clauses.append("tx_id = ?")
+            params.append(tx_id)
+        if stale_after_seconds is not None:
+            cutoff = (now_dt - timedelta(seconds=stale_after_seconds)).isoformat()
+            clauses.append("started_at <= ?")
+            params.append(cutoff)
+        where = " AND ".join(clauses)
+        with self.transaction():
+            rows = self._conn.execute(
+                f"""
+                UPDATE steps
+                SET status = ?,
+                    error = COALESCE(error, 'Process interrupted while step was in-flight'),
+                    completed_at = COALESCE(completed_at, ?)
+                WHERE {where}
+                RETURNING *
+                """,
+                params,
+            ).fetchall()
         return [self._row_to_step(r) for r in rows]
+
+    def recover_interrupted(
+        self,
+        tx_id: str | None = None,
+        *,
+        stale_after_seconds: float | None = None,
+    ) -> dict[str, int]:
+        now_dt = utc_now()
+        now = now_dt.isoformat()
+        cutoff = (
+            (now_dt - timedelta(seconds=stale_after_seconds)).isoformat()
+            if stale_after_seconds is not None
+            else None
+        )
+
+        with self.transaction():
+            unknown = self.mark_inflight_steps_unknown(
+                tx_id, stale_after_seconds=stale_after_seconds
+            )
+
+            # 1. Interrupted COMPENSATING steps -> COMPENSATION_FAILED
+            comp_clauses = ["status = 'compensating'"]
+            comp_params: list[Any] = [StepStatus.COMPENSATION_FAILED.value, now]
+            if tx_id is not None:
+                comp_clauses.append("tx_id = ?")
+                comp_params.append(tx_id)
+            if cutoff is not None:
+                comp_clauses.append(
+                    "EXISTS (SELECT 1 FROM transactions t WHERE t.tx_id = steps.tx_id "
+                    "AND t.updated_at <= ?)"
+                )
+                comp_params.append(cutoff)
+            comp_cur = self._conn.execute(
+                f"""
+                UPDATE steps
+                SET status = ?,
+                    error = COALESCE(error, 'Process interrupted during compensation'),
+                    completed_at = COALESCE(completed_at, ?)
+                WHERE {" AND ".join(comp_clauses)}
+                """,
+                comp_params,
+            )
+
+            # 2. Interrupted DISPATCHING outbox items -> FAILED
+            obx_clauses = ["status = 'dispatching'"]
+            obx_params: list[Any] = [OutboxStatus.FAILED.value]
+            if tx_id is not None:
+                obx_clauses.append("tx_id = ?")
+                obx_params.append(tx_id)
+            if cutoff is not None:
+                obx_clauses.append(
+                    "EXISTS (SELECT 1 FROM transactions t WHERE t.tx_id = outbox_items.tx_id "
+                    "AND t.updated_at <= ?)"
+                )
+                obx_params.append(cutoff)
+            obx_cur = self._conn.execute(
+                f"""
+                UPDATE outbox_items
+                SET status = ?,
+                    error = COALESCE(error, 'Process interrupted while dispatching outbox item')
+                WHERE {" AND ".join(obx_clauses)}
+                """,
+                obx_params,
+            )
+
+            # 3. Interrupted COMMITTING transactions -> COMMIT_FAILED
+            tx_clauses = ["status = 'committing'"]
+            tx_params: list[Any] = [TransactionStatus.COMMIT_FAILED.value, now]
+            if tx_id is not None:
+                tx_clauses.append("tx_id = ?")
+                tx_params.append(tx_id)
+            if cutoff is not None:
+                tx_clauses.append("updated_at <= ?")
+                tx_params.append(cutoff)
+            tx_cur = self._conn.execute(
+                f"""
+                UPDATE transactions
+                SET status = ?,
+                    error = COALESCE(error, 'Process interrupted during commit'),
+                    updated_at = ?
+                WHERE {" AND ".join(tx_clauses)}
+                """,
+                tx_params,
+            )
+
+        return {
+            "unknown_steps": len(unknown),
+            "failed_compensations": comp_cur.rowcount,
+            "failed_outbox": obx_cur.rowcount,
+            "failed_commits": tx_cur.rowcount,
+        }
 
     # --- Outbox ---
 
     def create_outbox_item(self, item: OutboxItem) -> OutboxItem:
-        with self._lock, self._conn:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO outbox_items (
@@ -518,8 +880,8 @@ class SQLiteWALStore(WALStore):
         return item
 
     def update_outbox_item(self, item: OutboxItem) -> OutboxItem:
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self.transaction():
+            cur = self._conn.execute(
                 """
                 UPDATE outbox_items
                 SET status = ?, execution_output_json = ?, error = ?,
@@ -535,6 +897,10 @@ class SQLiteWALStore(WALStore):
                     item.outbox_id,
                 ),
             )
+            if cur.rowcount == 0:
+                raise TxUnwindError(
+                    f"Outbox item '{item.outbox_id}' was not found in the WAL store."
+                )
         return item
 
     def list_outbox_items(
@@ -560,10 +926,29 @@ class SQLiteWALStore(WALStore):
                 ).fetchall()
         return [self._row_to_outbox_item(r) for r in rows]
 
+    def count_outbox_items(
+        self,
+        tx_id: str,
+        *,
+        status: OutboxStatus | None = None,
+    ) -> int:
+        with self._lock:
+            if status is not None:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) FROM outbox_items WHERE tx_id = ? AND status = ?",
+                    (tx_id, status.value),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) FROM outbox_items WHERE tx_id = ?",
+                    (tx_id,),
+                ).fetchone()
+        return int(row[0]) if row is not None else 0
+
     # --- Dead Letter Queue ---
 
     def create_dlq_item(self, item: DeadLetterItem) -> DeadLetterItem:
-        with self._lock, self._conn:
+        with self.transaction():
             self._conn.execute(
                 """
                 INSERT INTO dead_letter_queue (
@@ -594,15 +979,18 @@ class SQLiteWALStore(WALStore):
         return item
 
     def update_dlq_item(self, item: DeadLetterItem) -> DeadLetterItem:
-        with self._lock, self._conn:
-            self._conn.execute(
+        with self.transaction():
+            cur = self._conn.execute(
                 """
                 UPDATE dead_letter_queue
-                SET attempts = ?, last_error = ?, error_history_json = ?,
+                SET compensation_tool = ?, compensation_args_json = ?,
+                    attempts = ?, last_error = ?, error_history_json = ?,
                     status = ?, resolved_at = ?
                 WHERE dlq_id = ?
                 """,
                 (
+                    item.compensation_tool,
+                    _dumps(item.compensation_args),
                     item.attempts,
                     item.last_error,
                     _dumps(item.error_history),
@@ -611,6 +999,8 @@ class SQLiteWALStore(WALStore):
                     item.dlq_id,
                 ),
             )
+            if cur.rowcount == 0:
+                raise DLQItemNotFoundError(item.dlq_id)
         return item
 
     def get_dlq_item(self, dlq_id: str) -> DeadLetterItem | None:
@@ -647,7 +1037,7 @@ class SQLiteWALStore(WALStore):
     # --- Audit Events ---
 
     def append_event(self, event: TxEvent) -> TxEvent:
-        with self._lock, self._conn:
+        with self.transaction():
             cur = self._conn.execute(
                 """
                 INSERT INTO tx_events (tx_id, step_id, event_type, payload_json, created_at)

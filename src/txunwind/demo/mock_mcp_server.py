@@ -45,9 +45,18 @@ def handle_mock_mcp_request(
 
     if method == "tools/call":
         name = params.get("name")
-        arguments = params.get("arguments") or {}
-        executor = workspace.build_executor()
-        if not isinstance(name, str) or not executor.has_tool(name):
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return jsonrpc_result(
+                req_id,
+                format_mcp_tool_result(
+                    {"error": "Tool arguments must be a JSON object."}, is_error=True
+                ),
+            )
+        valid_tools = {t["name"] for t in workspace.tool_definitions()}
+        if not isinstance(name, str) or name not in valid_tools:
             return jsonrpc_result(
                 req_id,
                 format_mcp_tool_result({"error": f"Unknown tool: {name}"}, is_error=True),

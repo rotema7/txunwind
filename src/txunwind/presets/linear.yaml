@@ -34,6 +34,7 @@ tools:
 
   linear.create_comment:
     tier: reversible
+    dedupe_within_tx: return_cached
     description: Add a comment to an issue (deleted on rollback).
     compensate_with: linear.delete_comment
     arg_mapping:
@@ -41,8 +42,18 @@ tools:
 
   linear.add_issue_label:
     tier: reversible
+    dedupe_within_tx: return_cached
     description: Attach a label to an issue (removed on rollback).
     compensate_with: linear.remove_issue_label
+    arg_mapping:
+      issue_id: "$.input.issue_id"
+      label_id: "$.input.label_id"
+
+  linear.remove_issue_label:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Remove a label from an issue (re-attached on rollback).
+    compensate_with: linear.add_issue_label
     arg_mapping:
       issue_id: "$.input.issue_id"
       label_id: "$.input.label_id"

@@ -16,11 +16,44 @@ from txunwind.presets import read_preset_text
 DEFAULT_MANIFEST_FILENAMES: tuple[str, ...] = ("txunwind.yaml", "txunwind.yml", "saga.yaml")
 
 
+_TOOL_REPLACE_FIELDS: frozenset[str] = frozenset(
+    {"arg_mapping", "pre_fetch", "synthetic_receipt_template"}
+)
+_COMPENSATION_JSONPATH_ROOTS: frozenset[str] = frozenset({"input", "output", "pre_state"})
+_PREFETCH_JSONPATH_ROOTS: frozenset[str] = frozenset({"input"})
+
+
+def _merge_tool_policy(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Merge an overridden tool policy without leaking stale preset fields."""
+    if "tier" in override and override["tier"] != base.get("tier"):
+        return dict(override)
+    merged = dict(base)
+    for key, value in override.items():
+        if key in _TOOL_REPLACE_FIELDS or not isinstance(value, dict):
+            merged[key] = value
+        else:
+            existing = merged.get(key)
+            if isinstance(existing, dict):
+                merged[key] = _deep_merge(existing, value)
+            else:
+                merged[key] = value
+    return merged
+
+
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
     for key, value in override.items():
         existing = merged.get(key)
-        if isinstance(existing, dict) and isinstance(value, dict):
+        if key == "tools" and isinstance(existing, dict) and isinstance(value, dict):
+            merged_tools = dict(existing)
+            for tool_name, tool_override in value.items():
+                base_tool = merged_tools.get(tool_name)
+                if isinstance(base_tool, dict) and isinstance(tool_override, dict):
+                    merged_tools[tool_name] = _merge_tool_policy(base_tool, tool_override)
+                else:
+                    merged_tools[tool_name] = tool_override
+            merged[key] = merged_tools
+        elif isinstance(existing, dict) and isinstance(value, dict):
             merged[key] = _deep_merge(existing, value)
         else:
             merged[key] = value
@@ -30,7 +63,10 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 def _validate_manifest_expressions(manifest: SagaManifest) -> None:
     for tool_name, policy in manifest.tools.items():
         try:
-            validate_mapping_expressions(policy.arg_mapping)
+            validate_mapping_expressions(
+                policy.arg_mapping,
+                allowed_roots=_COMPENSATION_JSONPATH_ROOTS,
+            )
         except JsonPathError as exc:
             raise ManifestError(
                 f"Invalid JSONPath in tools.{tool_name}.arg_mapping: {exc}"
@@ -38,7 +74,10 @@ def _validate_manifest_expressions(manifest: SagaManifest) -> None:
 
         if policy.pre_fetch is not None:
             try:
-                validate_mapping_expressions(policy.pre_fetch.arg_mapping)
+                validate_mapping_expressions(
+                    policy.pre_fetch.arg_mapping,
+                    allowed_roots=_PREFETCH_JSONPATH_ROOTS,
+                )
             except JsonPathError as exc:
                 raise ManifestError(
                     f"Invalid JSONPath in tools.{tool_name}.pre_fetch.arg_mapping: {exc}"
@@ -52,7 +91,7 @@ def _resolve_extends(
 ) -> dict[str, Any]:
     extends = raw.get("extends")
     if not extends:
-        return raw
+        return dict(raw)
     if not isinstance(extends, list):
         raise ManifestError("'extends' must be a list of preset names or YAML file paths.")
 
@@ -109,9 +148,11 @@ def load_manifest_from_dict(
     data: dict[str, Any],
     *,
     base_dir: Path | None = None,
+    _root_key: str | None = None,
 ) -> SagaManifest:
     """Validate and construct a SagaManifest from a raw dictionary."""
-    resolved = _resolve_extends(data, base_dir=base_dir, seen=set())
+    initial_seen = {_root_key} if _root_key is not None else set()
+    resolved = _resolve_extends(data, base_dir=base_dir, seen=initial_seen)
     resolved.pop("extends", None)
     try:
         manifest = SagaManifest.model_validate(resolved)
@@ -133,7 +174,7 @@ def load_manifest(path: str | Path) -> SagaManifest:
     if not manifest_path.is_file():
         raise ManifestError(f"Manifest file not found: {manifest_path}")
     raw = _parse_yaml_mapping(manifest_path.read_text(encoding="utf-8"), source=str(manifest_path))
-    return load_manifest_from_dict(raw, base_dir=manifest_path.parent)
+    return load_manifest_from_dict(raw, base_dir=manifest_path.parent, _root_key=str(manifest_path))
 
 
 def discover_manifest(directory: Path | None = None) -> Path | None:

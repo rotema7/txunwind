@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
+
+from pydantic import BaseModel
 
 from txunwind.models import DeadLetterItem
 
@@ -33,6 +36,10 @@ def normalize_tool_output(raw: Any) -> dict[str, Any]:
         return {}
     if isinstance(raw, Mapping):
         return dict(raw)
+    if isinstance(raw, BaseModel):
+        return raw.model_dump()
+    if dataclasses.is_dataclass(raw) and not isinstance(raw, type):
+        return dataclasses.asdict(raw)
     return {"result": raw}
 
 

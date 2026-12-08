@@ -54,10 +54,11 @@ tools:
 4. Validate your preset locally:
 
 ```bash
+uv run txunwind validate src/txunwind/presets/<service>.yaml
 uv run pytest tests/test_presets.py
 ```
 
-Our preset test suite automatically loads every `.yaml` file in `src/txunwind/presets/` and validates schema rules, required `compensate_with` fields, and every JSONPath expression.
+Our preset test suite automatically loads every `.yaml` file in `src/txunwind/presets/` and validates schema rules, required `compensate_with` fields, and every JSONPath expression. Note: destructive rollback-only tools (such as `delete_record`) do not need to be declared in `tools` unless agents should call them directly (rollback invokes `compensate_with` directly via the upstream executor, while omitting them keeps direct agent calls fail-closed under `unclassified_policy: deny`). Symmetric reversible pairs (like `add_label` / `remove_label`) and `read_only` getters used by `pre_fetch` should be declared.
 
 ---
 

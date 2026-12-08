@@ -88,3 +88,37 @@ def test_missing_key_and_index_errors() -> None:
 def test_validate_mapping_expressions_catches_nested_bad_path() -> None:
     with pytest.raises(JsonPathError):
         validate_mapping_expressions({"nested": ["ok", "$.bad..path"]})
+
+
+def test_tuple_indexing_and_cached_parse_and_dot_validation() -> None:
+    ctx = {"output": {"items": ("first", "second")}}
+    assert resolve_jsonpath(ctx, "$.output.items[0]") == "first"
+    assert resolve_jsonpath(ctx, "$.output.items[-1]") == "second"
+
+    parse_jsonpath.cache_clear()
+    t1 = parse_jsonpath("$.output.items[0]")
+    t2 = parse_jsonpath("$.output.items[0]")
+    assert isinstance(t1, tuple)
+    assert t1 is t2
+    assert parse_jsonpath.cache_info().hits >= 1
+
+    for bad in ("$.output.foo]", "$.output.foo bar", "$.output.foo'bar"):
+        with pytest.raises(JsonPathError):
+            parse_jsonpath(bad)
+
+
+def test_validate_mapping_expressions_enforces_allowed_roots() -> None:
+    validate_mapping_expressions(
+        {"a": "$.input.id", "b": "$.output.id", "c": "$.pre_state.stage", "d": "$"},
+        allowed_roots={"input", "output", "pre_state"},
+    )
+    with pytest.raises(JsonPathError, match="Invalid JSONPath root"):
+        validate_mapping_expressions(
+            {"id": "$.deal_id"},
+            allowed_roots={"input", "output", "pre_state"},
+        )
+    with pytest.raises(JsonPathError, match="Invalid JSONPath root"):
+        validate_mapping_expressions(
+            {"id": "$.output.id"},
+            allowed_roots={"input"},
+        )

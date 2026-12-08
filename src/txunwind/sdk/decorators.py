@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import concurrent.futures
+import contextlib
 import contextvars
 import functools
 import inspect
-from collections.abc import Callable, Coroutine
+import threading
+import weakref
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
@@ -25,8 +29,22 @@ if TYPE_CHECKING:
 F = TypeVar("F", bound=Callable[..., Any])
 T = TypeVar("T")
 
+_MISSING: Any = object()
+_PRIMITIVE_NON_RECEIVER_TYPES = (
+    str,
+    int,
+    float,
+    bool,
+    list,
+    dict,
+    tuple,
+    set,
+    bytes,
+    type(None),
+)
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class RegisteredToolSpec:
     """Metadata attached to functions decorated with @saga_tool."""
 
@@ -35,11 +53,142 @@ class RegisteredToolSpec:
     func: Callable[..., Any]
     compensate_fn: Callable[..., Any] | None = None
     pre_fetch_fn: Callable[..., Any] | None = None
+    signature: inspect.Signature | None = None
+    is_method_like: bool = False
 
+    def resolved_signature(self) -> inspect.Signature:
+        if self.signature is not None:
+            return self.signature
+        return inspect.signature(self.func)
+
+
+_GLOBAL_TOOL_SPECS: weakref.WeakValueDictionary[str, RegisteredToolSpec] = (
+    weakref.WeakValueDictionary()
+)
 
 _ACTIVE_TX: contextvars.ContextVar[ActiveTransaction | None] = contextvars.ContextVar(
     "txunwind_active_tx", default=None
 )
+_RAW_RETURN_TARGET: contextvars.ContextVar[tuple[str, list[Any]] | None] = contextvars.ContextVar(
+    "txunwind_raw_return_target", default=None
+)
+_CURRENT_RECEIVER: contextvars.ContextVar[tuple[str, Any] | None] = contextvars.ContextVar(
+    "txunwind_current_receiver", default=None
+)
+
+# Thread-local reusable loop for sync callers (avoids asyncio.run() loop churn per call).
+_THREAD_LOCAL = threading.local()
+_MANAGED_LOOPS: list[asyncio.AbstractEventLoop] = []
+_MANAGED_LOOPS_LOCK = threading.Lock()
+
+# Single persistent background daemon loop for sync calls made inside an active event loop.
+_BG_LOCK = threading.Lock()
+_BG_LOOP: asyncio.AbstractEventLoop | None = None
+_BG_THREAD: threading.Thread | None = None
+
+
+def _get_thread_local_loop() -> asyncio.AbstractEventLoop:
+    loop: asyncio.AbstractEventLoop | None = getattr(_THREAD_LOCAL, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        _THREAD_LOCAL.loop = loop
+        with _MANAGED_LOOPS_LOCK:
+            _MANAGED_LOOPS.append(loop)
+    return loop
+
+
+def _get_bg_loop() -> asyncio.AbstractEventLoop:
+    global _BG_LOOP, _BG_THREAD
+    if (
+        _BG_LOOP is not None
+        and not _BG_LOOP.is_closed()
+        and _BG_THREAD is not None
+        and _BG_THREAD.is_alive()
+    ):
+        return _BG_LOOP
+    with _BG_LOCK:
+        if (
+            _BG_LOOP is not None
+            and not _BG_LOOP.is_closed()
+            and _BG_THREAD is not None
+            and _BG_THREAD.is_alive()
+        ):
+            return _BG_LOOP
+        ready = threading.Event()
+        loop_box: list[asyncio.AbstractEventLoop] = []
+
+        def _worker() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop_box.append(loop)
+            ready.set()
+            try:
+                loop.run_forever()
+            finally:
+                with contextlib.suppress(Exception):
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                loop.close()
+
+        thread = threading.Thread(target=_worker, name="txunwind-run-sync", daemon=True)
+        thread.start()
+        ready.wait()
+        _BG_LOOP = loop_box[0]
+        _BG_THREAD = thread
+        return _BG_LOOP
+
+
+def _cleanup_loops() -> None:
+    global _BG_LOOP, _BG_THREAD
+    bg = _BG_LOOP
+    th = _BG_THREAD
+    _BG_LOOP = None
+    _BG_THREAD = None
+    if bg is not None and not bg.is_closed():
+        with contextlib.suppress(Exception):
+            bg.call_soon_threadsafe(bg.stop)
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=1.0)
+    with _MANAGED_LOOPS_LOCK:
+        loops = list(_MANAGED_LOOPS)
+        _MANAGED_LOOPS.clear()
+    for lp in loops:
+        if not lp.is_closed() and not lp.is_running():
+            with contextlib.suppress(Exception):
+                lp.close()
+
+
+atexit.register(_cleanup_loops)
+
+
+def _submit_on_loop_with_context(
+    loop: asyncio.AbstractEventLoop,
+    coro: Coroutine[Any, Any, T],
+    ctx: contextvars.Context,
+) -> concurrent.futures.Future[T]:
+    out_fut: concurrent.futures.Future[T] = concurrent.futures.Future()
+
+    def _schedule() -> None:
+        if out_fut.cancelled():
+            coro.close()
+            return
+        task = loop.create_task(coro, context=ctx)
+
+        def _on_done(t: asyncio.Task[T]) -> None:
+            if out_fut.done():
+                return
+            if t.cancelled():
+                out_fut.cancel()
+                return
+            exc = t.exception()
+            if exc is not None:
+                out_fut.set_exception(exc)
+            else:
+                out_fut.set_result(t.result())
+
+        task.add_done_callback(_on_done)
+
+    loop.call_soon_threadsafe(_schedule)
+    return out_fut
 
 
 def get_active_transaction() -> ActiveTransaction | None:
@@ -47,23 +196,172 @@ def get_active_transaction() -> ActiveTransaction | None:
     return _ACTIVE_TX.get()
 
 
+def get_registered_global_spec(name: str) -> RegisteredToolSpec | None:
+    """Look up a standalone `@saga_tool` spec by tool name, if still alive in memory."""
+    return _GLOBAL_TOOL_SPECS.get(name)
+
+
 def run_sync(coro: Coroutine[Any, Any, T]) -> T:
-    """Run an async coroutine from synchronous code, safely handling active event loops."""
+    """Run an async coroutine from synchronous code, preserving ContextVars without pool churn."""
     try:
-        asyncio.get_running_loop()
+        running = asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        loop = _get_thread_local_loop()
+        return loop.run_until_complete(coro)
+
+    ctx = contextvars.copy_context()
+    # Guard against self-deadlock when a nested sync tool runs inside the background worker loop.
+    if running is _BG_LOOP:
+
+        def _run_reentrant() -> T:
+            return ctx.run(asyncio.run, coro)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(_run_reentrant).result()
+
+    bg_loop = _get_bg_loop()
+    return _submit_on_loop_with_context(bg_loop, coro, ctx).result()
+
+
+def _get_callable_name(fn: Callable[..., Any]) -> str:
+    name = getattr(fn, "__name__", None)
+    if isinstance(name, str) and name:
+        return name
+    if isinstance(fn, functools.partial):
+        return _get_callable_name(fn.func)
+    return type(fn).__name__
+
+
+def _is_async_callable(fn: Callable[..., Any]) -> bool:
+    if inspect.iscoroutinefunction(fn):
+        return True
+    if isinstance(fn, functools.partial):
+        return _is_async_callable(fn.func)
+    return not inspect.isroutine(fn) and inspect.iscoroutinefunction(type(fn).__call__)
+
+
+def _detect_method_like(sig: inspect.Signature) -> bool:
+    params = list(sig.parameters.values())
+    if not params:
+        return False
+    first = params[0]
+    return first.name in ("self", "cls") and first.kind in (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 def _bind_arguments(
-    fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> dict[str, Any]:
-    sig = inspect.signature(fn)
-    bound = sig.bind(*args, **kwargs)
+    fn: Callable[..., Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    sig: inspect.Signature | None = None,
+    strip_receiver: bool = False,
+) -> tuple[dict[str, Any], Any]:
+    """Bind call arguments using a (cached) signature, optionally extracting bound self/cls."""
+    resolved_sig = sig if sig is not None else inspect.signature(fn)
+    bound = resolved_sig.bind(*args, **kwargs)
     bound.apply_defaults()
-    return dict(bound.arguments)
+    arguments = dict(bound.arguments)
+    receiver: Any = _MISSING
+    if strip_receiver and args:
+        first_name = next(iter(resolved_sig.parameters))
+        candidate = arguments.get(first_name, _MISSING)
+        if candidate is not _MISSING and not isinstance(candidate, _PRIMITIVE_NON_RECEIVER_TYPES):
+            receiver = arguments.pop(first_name)
+    return arguments, receiver
+
+
+def invoke_with_signature(
+    fn: Callable[..., Any],
+    sig: inspect.Signature,
+    kwargs_dict: Mapping[str, Any],
+    *,
+    receiver: Any = _MISSING,
+) -> Any:
+    """Invoke `fn` faithfully handling positional-only, *args, **kwargs, and bound self/cls."""
+    remaining = dict(kwargs_dict)
+    pos_args: list[Any] = []
+    kw_args: dict[str, Any] = {}
+    params = list(sig.parameters.values())
+    has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    seen_var_pos = False
+
+    first_is_receiver = (
+        receiver is not _MISSING
+        and bool(params)
+        and params[0].name in ("self", "cls")
+        and params[0].name not in remaining
+    )
+    if first_is_receiver:
+        pos_args.append(receiver)
+
+    start_idx = 1 if first_is_receiver else 0
+    for param in params[start_idx:]:
+        p_name = param.name
+        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            if p_name in remaining:
+                pos_args.append(remaining.pop(p_name))
+            elif param.default is not inspect.Parameter.empty:
+                pos_args.append(param.default)
+        elif param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            if has_var_pos and not seen_var_pos:
+                if p_name in remaining:
+                    pos_args.append(remaining.pop(p_name))
+                elif param.default is not inspect.Parameter.empty:
+                    pos_args.append(param.default)
+            elif p_name in remaining:
+                kw_args[p_name] = remaining.pop(p_name)
+        elif param.kind == inspect.Parameter.VAR_POSITIONAL:
+            seen_var_pos = True
+            var_vals = remaining.pop(p_name, ())
+            if isinstance(var_vals, (list, tuple)):
+                pos_args.extend(var_vals)
+            else:
+                pos_args.append(var_vals)
+        elif param.kind == inspect.Parameter.KEYWORD_ONLY:
+            if p_name in remaining:
+                kw_args[p_name] = remaining.pop(p_name)
+        elif param.kind == inspect.Parameter.VAR_KEYWORD:
+            extra = remaining.pop(p_name, None)
+            if isinstance(extra, Mapping):
+                for k, v in extra.items():
+                    kw_args[str(k)] = v
+
+    # Forward any remaining keys (e.g. direct tx.call() supplying flat **kwargs keys).
+    kw_args.update(remaining)
+    return fn(*pos_args, **kw_args)
+
+
+def make_executor_adapter(
+    spec: RegisteredToolSpec,
+    *,
+    receiver_box: list[Any],
+) -> Callable[..., Coroutine[Any, Any, Any]]:
+    """Build a CallableToolExecutor adapter preserving signatures, bound receivers, and raw returns."""
+    sig = spec.resolved_signature()
+    fn = spec.func
+    tool_name = spec.name
+
+    async def _adapter(**kwargs: Any) -> Any:
+        receiver: Any = _MISSING
+        cur_recv = _CURRENT_RECEIVER.get()
+        if cur_recv is not None and cur_recv[0] == tool_name:
+            receiver = cur_recv[1]
+        elif receiver_box:
+            receiver = receiver_box[-1]
+
+        result = invoke_with_signature(fn, sig, kwargs, receiver=receiver)
+        if inspect.isawaitable(result):
+            result = await result
+
+        target = _RAW_RETURN_TARGET.get()
+        if target is not None and target[0] == tool_name:
+            target[1].append(result)
+        return result
+
+    return _adapter
 
 
 def _resolve_tool_name(
@@ -76,7 +374,7 @@ def _resolve_tool_name(
     spec: RegisteredToolSpec | None = getattr(target, "_txunwind_spec", None)
     if spec is not None:
         return spec.name, spec.func
-    return target.__name__, target
+    return _get_callable_name(target), target
 
 
 def _build_policy(
@@ -181,25 +479,48 @@ def saga_tool(
     )
 
     def _decorate(fn: F) -> F:
-        tool_name = name or fn.__name__
+        tool_name = name or _get_callable_name(fn)
+        cached_sig = inspect.signature(fn)
+        is_method_like = _detect_method_like(cached_sig)
         spec = RegisteredToolSpec(
             name=tool_name,
             policy=policy,
             func=fn,
             compensate_fn=comp_fn,
             pre_fetch_fn=pre_fn,
+            signature=cached_sig,
+            is_method_like=is_method_like,
         )
+        _GLOBAL_TOOL_SPECS[tool_name] = spec
 
-        if inspect.iscoroutinefunction(fn):
+        if _is_async_callable(fn):
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 active = _ACTIVE_TX.get()
                 if active is None:
                     return await fn(*args, **kwargs)
-                active.saga.ensure_spec_registered(spec)
-                bound_args = _bind_arguments(fn, args, kwargs)
-                result = await active.saga.engine.call_tool(active.tx_id, tool_name, bound_args)
+                bound_args, receiver = _bind_arguments(
+                    fn, args, kwargs, sig=cached_sig, strip_receiver=is_method_like
+                )
+                active.saga.ensure_spec_registered(
+                    spec, receiver=receiver if receiver is not _MISSING else None
+                )
+                raw_box: list[Any] = []
+                ret_token = _RAW_RETURN_TARGET.set((tool_name, raw_box))
+                recv_token = (
+                    _CURRENT_RECEIVER.set((tool_name, receiver))
+                    if receiver is not _MISSING
+                    else None
+                )
+                try:
+                    result = await active.saga.engine.call_tool(active.tx_id, tool_name, bound_args)
+                finally:
+                    _RAW_RETURN_TARGET.reset(ret_token)
+                    if recv_token is not None:
+                        _CURRENT_RECEIVER.reset(recv_token)
+                if not result.staged and not result.deduped and raw_box:
+                    return raw_box[-1]
                 return result.output
 
             async_wrapper._txunwind_spec = spec  # type: ignore[attr-defined]
@@ -210,9 +531,25 @@ def saga_tool(
             active = _ACTIVE_TX.get()
             if active is None:
                 return fn(*args, **kwargs)
-            active.saga.ensure_spec_registered(spec)
-            bound_args = _bind_arguments(fn, args, kwargs)
-            result = run_sync(active.saga.engine.call_tool(active.tx_id, tool_name, bound_args))
+            bound_args, receiver = _bind_arguments(
+                fn, args, kwargs, sig=cached_sig, strip_receiver=is_method_like
+            )
+            active.saga.ensure_spec_registered(
+                spec, receiver=receiver if receiver is not _MISSING else None
+            )
+            raw_box: list[Any] = []
+            ret_token = _RAW_RETURN_TARGET.set((tool_name, raw_box))
+            recv_token = (
+                _CURRENT_RECEIVER.set((tool_name, receiver)) if receiver is not _MISSING else None
+            )
+            try:
+                result = run_sync(active.saga.engine.call_tool(active.tx_id, tool_name, bound_args))
+            finally:
+                _RAW_RETURN_TARGET.reset(ret_token)
+                if recv_token is not None:
+                    _CURRENT_RECEIVER.reset(recv_token)
+            if not result.staged and not result.deduped and raw_box:
+                return raw_box[-1]
             return result.output
 
         sync_wrapper._txunwind_spec = spec  # type: ignore[attr-defined]

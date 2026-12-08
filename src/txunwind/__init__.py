@@ -5,6 +5,7 @@ from __future__ import annotations
 from txunwind.engine import CallableToolExecutor, RollbackEngine, SagaEngine, ToolExecutor
 from txunwind.errors import (
     CommitError,
+    DLQItemNotFoundError,
     GuardrailViolationError,
     IdempotencyConflictError,
     JsonPathError,
@@ -46,6 +47,7 @@ from txunwind.models import (
     UnclassifiedToolPolicy,
 )
 from txunwind.sdk import ActiveTransaction, Saga, TransactionHandle, saga_tool
+from txunwind.sdk.decorators import get_active_transaction
 from txunwind.store import SQLiteWALStore, WALStore
 
 __version__ = "0.1.0"
@@ -55,6 +57,7 @@ __all__ = [
     "CallableToolExecutor",
     "CommitError",
     "CommitResult",
+    "DLQItemNotFoundError",
     "DLQStatus",
     "DeadLetterItem",
     "DedupePolicy",
@@ -98,6 +101,7 @@ __all__ = [
     "UnclassifiedToolPolicy",
     "WALStore",
     "__version__",
+    "get_active_transaction",
     "load_manifest",
     "load_manifest_from_dict",
     "load_manifest_from_yaml",

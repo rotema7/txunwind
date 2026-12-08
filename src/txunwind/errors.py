@@ -76,6 +76,14 @@ class TransactionNotFoundError(TxUnwindError):
         super().__init__(f"Transaction '{tx_id}' was not found in the WAL store.")
 
 
+class DLQItemNotFoundError(TxUnwindError):
+    """Raised when a referenced Dead Letter Queue item ID does not exist in the WAL."""
+
+    def __init__(self, dlq_id: str) -> None:
+        self.dlq_id = dlq_id
+        super().__init__(f"DLQ item '{dlq_id}' was not found in the WAL store.")
+
+
 class TransactionStateError(TxUnwindError):
     """Raised when an operation is invalid for the transaction's current state."""
 
