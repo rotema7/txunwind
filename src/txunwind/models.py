@@ -260,6 +260,7 @@ DEFAULT_REDACT_KEYS: tuple[str, ...] = (
 DEFAULT_REDACT_PATTERNS: tuple[str, ...] = (
     r"(?i)\bbearer\s+[A-Za-z0-9\-._~+/]+=*",
     r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b",
+    r"\bsk-(?:or-v1|proj|ant)-[A-Za-z0-9\-_]{20,}\b",
     r"\bgh[pousr]_[A-Za-z0-9]{20,}\b",
     r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
     r"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b",

@@ -32,13 +32,17 @@ def test_redacts_secret_patterns_embedded_in_strings() -> None:
     payload = {
         "body": "Use Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456 or sk_live_1234567890abcdef1234",
         "note": "ghp_1234567890abcdefghijklmno",
+        "llm_key": "sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaa and sk-proj-bbbbbbbbbbbbbbbbbbbbbbbb",
     }
     cleaned, paths = redactor.redact_dict(payload)
     assert "sk_live_" not in cleaned["body"]
     assert "eyJhbGci" not in cleaned["body"]
     assert "ghp_" not in cleaned["note"]
+    assert "sk-or-v1-" not in cleaned["llm_key"]
+    assert "sk-proj-" not in cleaned["llm_key"]
     assert "$.body" in paths
     assert "$.note" in paths
+    assert "$.llm_key" in paths
 
 
 def test_custom_redaction_policy_and_disable_flag() -> None:
