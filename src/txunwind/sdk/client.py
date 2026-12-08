@@ -38,7 +38,7 @@ from txunwind.sdk.decorators import (
     run_sync,
     saga_tool,
 )
-from txunwind.store.sqlite import SQLiteWALStore
+from txunwind.store.loader import open_wal_store
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Mapping
@@ -160,7 +160,7 @@ class Saga:
         self,
         *,
         manifest: SagaManifest | str | Path | None = None,
-        store: WALStore | None = None,
+        store: WALStore | str | None = None,
         db_path: str | Path = ".txunwind/txunwind.db",
         alert_handler: AlertHandler | None = None,
     ) -> None:
@@ -175,8 +175,15 @@ class Saga:
         self._initial_manifest_tools: frozenset[str] = frozenset(self.manifest.tools.keys())
         self._registered_specs: dict[str, RegisteredToolSpec] = {}
         self._receiver_boxes: dict[str, list[Any]] = {}
-        self._owns_store = store is None
-        self.store: WALStore = store if store is not None else SQLiteWALStore(db_path)
+        if store is None:
+            self._owns_store = True
+            self.store: WALStore = open_wal_store(None, db_path=db_path)
+        elif isinstance(store, str):
+            self._owns_store = True
+            self.store = open_wal_store(store, db_path=db_path)
+        else:
+            self._owns_store = False
+            self.store = store
         self.executor = CallableToolExecutor()
         self.engine = SagaEngine(
             store=self.store,
@@ -521,3 +528,67 @@ class Saga:
                         handle.commit_result = await self.engine.commit(tx.tx_id)
                     finally:
                         _ACTIVE_TX.reset(suspend)
+
+
+@contextmanager
+def transaction(
+    *,
+    dry_run: bool = False,
+    label: str | None = None,
+    limits: TransactionLimits | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    auto_commit: bool = True,
+    nested: Literal["error", "independent"] = "error",
+    manifest: SagaManifest | str | Path | None = None,
+    store: WALStore | str | None = None,
+    db_path: str | Path = ".txunwind/txunwind.db",
+    alert_handler: AlertHandler | None = None,
+) -> Iterator[ActiveTransaction]:
+    """One-line synchronous transaction context manager (zero boilerplate).
+
+    Example:
+        with txunwind.transaction(label="onboard"):
+            create_issue("Provision Acme")
+            send_email("cfo@acme.test", "Welcome!")
+    """
+    with (
+        Saga(manifest=manifest, store=store, db_path=db_path, alert_handler=alert_handler) as saga,
+        saga.transaction(
+            dry_run=dry_run,
+            label=label,
+            limits=limits,
+            metadata=metadata,
+            auto_commit=auto_commit,
+            nested=nested,
+        ) as tx,
+    ):
+        yield tx
+
+
+@asynccontextmanager
+async def atransaction(
+    *,
+    dry_run: bool = False,
+    label: str | None = None,
+    limits: TransactionLimits | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    auto_commit: bool = True,
+    nested: Literal["error", "independent"] = "error",
+    manifest: SagaManifest | str | Path | None = None,
+    store: WALStore | str | None = None,
+    db_path: str | Path = ".txunwind/txunwind.db",
+    alert_handler: AlertHandler | None = None,
+) -> AsyncIterator[ActiveTransaction]:
+    """One-line asynchronous transaction context manager (zero boilerplate)."""
+    async with (
+        Saga(manifest=manifest, store=store, db_path=db_path, alert_handler=alert_handler) as saga,
+        saga.atransaction(
+            dry_run=dry_run,
+            label=label,
+            limits=limits,
+            metadata=metadata,
+            auto_commit=auto_commit,
+            nested=nested,
+        ) as tx,
+    ):
+        yield tx

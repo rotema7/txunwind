@@ -46,8 +46,15 @@ from txunwind.models import (
     TxEvent,
     UnclassifiedToolPolicy,
 )
-from txunwind.sdk import ActiveTransaction, Saga, TransactionHandle, saga_tool
-from txunwind.sdk.decorators import get_active_transaction
+from txunwind.sdk import (
+    ActiveTransaction,
+    Saga,
+    TransactionHandle,
+    atransaction,
+    get_active_transaction,
+    saga_tool,
+    transaction,
+)
 from txunwind.store import PostgresWALStore, SQLiteWALStore, WALStore, open_wal_store
 
 __version__ = "0.1.0"
@@ -102,10 +109,12 @@ __all__ = [
     "UnclassifiedToolPolicy",
     "WALStore",
     "__version__",
+    "atransaction",
     "get_active_transaction",
     "load_manifest",
     "load_manifest_from_dict",
     "load_manifest_from_yaml",
     "open_wal_store",
     "saga_tool",
+    "transaction",
 ]

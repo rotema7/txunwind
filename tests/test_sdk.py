@@ -442,3 +442,60 @@ async def test_sdk_nested_transactions_guard_stale_closure_manifest_and_convenie
         assert undone == ["item_99"]
         # Ensure standalone_undo stayed referenced until rollback
         assert standalone_undo is not None
+
+
+def test_top_level_one_line_transaction_and_store_uri() -> None:
+    import txunwind
+
+    created: list[str] = []
+    deleted: list[str] = []
+    sent: list[str] = []
+
+    def undo_doc(doc_id: str) -> dict[str, str]:
+        deleted.append(doc_id)
+        return {"deleted": doc_id}
+
+    @saga_tool(tier="reversible", compensate_with=undo_doc, arg_mapping={"doc_id": "$.output.id"})
+    def create_doc(name: str) -> dict[str, str]:
+        created.append(name)
+        return {"id": f"doc_{name}"}
+
+    @saga_tool(tier="irreversible")
+    def notify(to: str) -> dict[str, bool]:
+        sent.append(to)
+        return {"sent": True}
+
+    with (
+        pytest.raises(RuntimeError, match="step 3 boom"),
+        txunwind.transaction(store="sqlite:///:memory:", label="one-line-sync"),
+    ):
+        create_doc("alpha")
+        notify("cfo@acme.test")
+        raise RuntimeError("step 3 boom")
+
+    assert created == ["alpha"]
+    assert deleted == ["doc_alpha"]
+    assert sent == []
+
+    with txunwind.transaction(store="sqlite:///:memory:", label="one-line-commit"):
+        create_doc("beta")
+        notify("cfo@acme.test")
+
+    assert sent == ["cfo@acme.test"]
+
+
+@pytest.mark.asyncio
+async def test_top_level_one_line_atransaction() -> None:
+    import txunwind
+
+    sent: list[str] = []
+
+    @saga_tool(tier="irreversible")
+    async def send_async(msg: str) -> dict[str, str]:
+        sent.append(msg)
+        return {"ok": msg}
+
+    async with txunwind.atransaction(store="sqlite:///:memory:", label="one-line-async"):
+        await send_async("hello")
+
+    assert sent == ["hello"]
