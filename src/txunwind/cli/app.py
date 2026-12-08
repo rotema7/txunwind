@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import shlex
 import sqlite3
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -40,7 +41,12 @@ from txunwind.models import (
     UnclassifiedToolPolicy,
 )
 from txunwind.presets import list_presets, read_preset_text
-from txunwind.store.sqlite import SQLiteWALStore
+from txunwind.store.loader import open_wal_store
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+    from txunwind.store.base import WALStore
 
 DEFAULT_DB = ".txunwind/txunwind.db"
 DEFAULT_DEMO_DB = ".txunwind/demo.db"
@@ -131,11 +137,15 @@ def _require_existing_db(db_path: Path) -> None:
         _fail("Error:", _missing_db_message(db_path), code=1)
 
 
-def _open_store(db_path: Path) -> SQLiteWALStore:
+def _open_store(
+    db_path: Path,
+    store_spec: str | None = None,
+) -> AbstractContextManager[WALStore]:
     try:
-        return SQLiteWALStore(db_path)
-    except (sqlite3.Error, OSError) as exc:
-        _fail("Database error:", f"Failed to open WAL database '{db_path}': {exc}", code=1)
+        return contextlib.closing(open_wal_store(store_spec, db_path=db_path))
+    except (TxUnwindError, sqlite3.Error, OSError, ImportError) as exc:
+        label = store_spec or str(db_path)
+        _fail("Database error:", f"Failed to open WAL store '{label}': {exc}", code=1)
 
 
 def _load_cli_manifest(config: Path | None, *, demo: bool) -> tuple[SagaManifest, str | None]:
@@ -203,7 +213,7 @@ def _build_cli_executor(
 
 
 def _resolve_tx_id(
-    store: SQLiteWALStore,
+    store: WALStore,
     tx_id: str | None,
     *,
     latest: bool,
@@ -246,7 +256,7 @@ def _resolve_tx_id(
     _fail("Error:", f"Transaction '{query}' not found in {db_path}.", code=1)
 
 
-def _resolve_dlq_id(store: SQLiteWALStore, dlq_id: str, *, db_path: Path) -> str:
+def _resolve_dlq_id(store: WALStore, dlq_id: str, *, db_path: Path) -> str:
     query = dlq_id.strip()
     if not query:
         _fail("Error:", "Provide a DLQ ID (or 'latest') to --retry.", code=2)
@@ -350,6 +360,14 @@ def status(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     limit: Annotated[
         int,
         typer.Option("--limit", "-n", help="Max transactions to list when tx_id is omitted."),
@@ -363,7 +381,7 @@ def status(
     db_path = _resolve_db_path(db)
 
     if tx_id is None and not latest:
-        if str(db_path) != ":memory:" and not db_path.is_file():
+        if store_spec is None and str(db_path) != ":memory:" and not db_path.is_file():
             if db_path.exists():
                 _fail("Error:", f"Database path '{db_path}' is not a regular file.", code=1)
             if as_json:
@@ -372,7 +390,7 @@ def status(
                 console.print(f"[dim]{escape(_missing_db_message(db_path))}[/dim]")
             return
 
-        with _open_store(db_path) as store:
+        with _open_store(db_path, store_spec) as store:
             txs = store.list_transactions(status=status_filter, limit=limit)
             if as_json:
                 typer.echo(json.dumps([t.model_dump(mode="json") for t in txs], indent=2))
@@ -380,8 +398,9 @@ def status(
                 render_transactions_list(console, txs)
         return
 
-    _require_existing_db(db_path)
-    with _open_store(db_path) as store:
+    if store_spec is None:
+        _require_existing_db(db_path)
+    with _open_store(db_path, store_spec) as store:
         resolved_tx_id = _resolve_tx_id(store, tx_id, latest=latest, db_path=db_path)
         tx = store.get_transaction(resolved_tx_id)
         assert tx is not None
@@ -422,6 +441,14 @@ def diff(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     as_json: Annotated[
         bool,
         typer.Option("--json", help="Emit machine-readable JSON output."),
@@ -429,8 +456,9 @@ def diff(
 ) -> None:
     """Preview executed mutations, rollback mappings, and staged Outbox actions before commit."""
     db_path = _resolve_db_path(db)
-    _require_existing_db(db_path)
-    with _open_store(db_path) as store:
+    if store_spec is None:
+        _require_existing_db(db_path)
+    with _open_store(db_path, store_spec) as store:
         resolved_tx_id = _resolve_tx_id(store, tx_id, latest=latest, db_path=db_path)
         engine = SagaEngine(store, SagaManifest(), CallableToolExecutor())
         try:
@@ -466,6 +494,14 @@ def commit(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db; .txunwind/demo.db with --demo).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     retry_failed: Annotated[
         bool,
         typer.Option("--retry-failed", help="Retry failed Outbox items from a COMMIT_FAILED tx."),
@@ -499,9 +535,10 @@ def commit(
     )
     manifest, _ = _load_cli_manifest(config, demo=demo_mode)
     db_path = _resolve_db_path(db, demo=demo_mode)
-    _require_existing_db(db_path)
+    if store_spec is None:
+        _require_existing_db(db_path)
 
-    with _open_store(db_path) as store:
+    with _open_store(db_path, store_spec) as store:
         resolved_tx_id = _resolve_tx_id(store, tx_id, latest=latest, db_path=db_path)
         target_statuses = {OutboxStatus.STAGED}
         if retry_failed:
@@ -529,7 +566,7 @@ def commit(
         try:
             if resource is not None:
                 await resource.start()
-            with _open_store(db_path) as store:
+            with _open_store(db_path, store_spec) as store:
                 engine = SagaEngine(store, manifest, executor)
                 result = await engine.commit(resolved_tx_id, retry_failed=retry_failed)
                 if as_json:
@@ -568,6 +605,14 @@ def rollback(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db; .txunwind/demo.db with --demo).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     reason: Annotated[
         str | None,
         typer.Option("--reason", "-r", help="Audit reason recorded in the WAL."),
@@ -601,9 +646,10 @@ def rollback(
     )
     manifest, _ = _load_cli_manifest(config, demo=demo_mode)
     db_path = _resolve_db_path(db, demo=demo_mode)
-    _require_existing_db(db_path)
+    if store_spec is None:
+        _require_existing_db(db_path)
 
-    with _open_store(db_path) as store:
+    with _open_store(db_path, store_spec) as store:
         resolved_tx_id = _resolve_tx_id(store, tx_id, latest=latest, db_path=db_path)
         comp_steps = [
             step
@@ -633,7 +679,7 @@ def rollback(
         try:
             if resource is not None:
                 await resource.start()
-            with _open_store(db_path) as store:
+            with _open_store(db_path, store_spec) as store:
                 engine = SagaEngine(store, manifest, executor)
                 result = await engine.rollback(resolved_tx_id, reason=reason)
                 is_partial = (
@@ -710,6 +756,14 @@ def dlq(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db; .txunwind/demo.db with --demo).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     as_json: Annotated[
         bool,
         typer.Option("--json", help="Emit machine-readable JSON output."),
@@ -732,9 +786,10 @@ def dlq(
                 code=2,
             )
         manifest, _ = _load_cli_manifest(config, demo=demo_mode)
-        _require_existing_db(db_path)
+        if store_spec is None:
+            _require_existing_db(db_path)
 
-        with _open_store(db_path) as store:
+        with _open_store(db_path, store_spec) as store:
             resolved_dlq_id = _resolve_dlq_id(store, retry_id, db_path=db_path)
 
         retry_failed = False
@@ -750,7 +805,7 @@ def dlq(
             try:
                 if resource is not None:
                     await resource.start()
-                with _open_store(db_path) as store:
+                with _open_store(db_path, store_spec) as store:
                     engine = SagaEngine(store, manifest, executor)
                     updated = await engine.rollback_engine.retry_dlq_item(resolved_dlq_id)
                     retry_failed = updated.status != DLQStatus.RESOLVED
@@ -779,7 +834,7 @@ def dlq(
             raise typer.Exit(code=1)
         return
 
-    if str(db_path) != ":memory:" and not db_path.is_file():
+    if store_spec is None and str(db_path) != ":memory:" and not db_path.is_file():
         if db_path.exists():
             _fail("Error:", f"Database path '{db_path}' is not a regular file.", code=1)
         if as_json:
@@ -788,7 +843,7 @@ def dlq(
             console.print(f"[dim]{escape(_missing_db_message(db_path))}[/dim]")
         return
 
-    with _open_store(db_path) as store:
+    with _open_store(db_path, store_spec) as store:
         resolved_tx_filter = (
             _resolve_tx_id(store, tx_id, latest=False, db_path=db_path)
             if tx_id is not None
@@ -1051,6 +1106,14 @@ def proxy(
             help="Path to SQLite WAL database (default: .txunwind/txunwind.db; .txunwind/demo.db with --demo).",
         ),
     ] = None,
+    store_spec: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            envvar="TXUNWIND_STORE",
+            help="Pluggable WAL store URI (sqlite:///..., postgresql://...) or 'module:Class'.",
+        ),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Start auto-session transactions in dry-run approval mode."),
@@ -1107,6 +1170,7 @@ def proxy(
                 upstream_cmd=upstream_args,
                 manifest=manifest,
                 db_path=db_path,
+                store_spec=store_spec,
                 dry_run=dry_run,
                 auto_session=auto_session,
                 inject_meta_tools=inject_meta_tools,
@@ -1128,6 +1192,7 @@ def proxy(
             upstream_url=upstream_url,
             manifest=manifest,
             db_path=db_path,
+            store_spec=store_spec,
             host=host,
             port=port,
             dry_run=dry_run,

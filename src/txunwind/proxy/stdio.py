@@ -17,7 +17,7 @@ from txunwind.proxy.protocol import (
     record_raw_mcp_result,
     recover_stale_inflight,
 )
-from txunwind.store.sqlite import SQLiteWALStore
+from txunwind.store.loader import open_wal_store
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -406,6 +406,7 @@ async def run_stdio_proxy(
     upstream_cmd: Sequence[str],
     manifest: SagaManifest,
     db_path: str | Path = ".txunwind/txunwind.db",
+    store_spec: str | None = None,
     dry_run: bool = False,
     auto_session: bool = True,
     inject_meta_tools: bool = True,
@@ -433,7 +434,7 @@ async def run_stdio_proxy(
         line_limit=line_limit,
     )
     try:
-        with SQLiteWALStore(db_path) as store:
+        with contextlib.closing(open_wal_store(store_spec, db_path=db_path)) as store:
             recovered = recover_stale_inflight(store, stale_after_seconds=30.0)
             if recovered:
                 sys.stderr.write(

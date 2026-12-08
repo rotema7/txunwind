@@ -26,7 +26,7 @@ from txunwind.proxy.protocol import (
     record_raw_mcp_result,
     recover_stale_inflight,
 )
-from txunwind.store.sqlite import SQLiteWALStore
+from txunwind.store.loader import open_wal_store
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -572,6 +572,7 @@ def run_http_proxy(
     upstream_url: str,
     manifest: SagaManifest,
     db_path: str | Path = ".txunwind/txunwind.db",
+    store_spec: str | None = None,
     host: str = "127.0.0.1",
     port: int = 8765,
     dry_run: bool = False,
@@ -589,16 +590,17 @@ def run_http_proxy(
         )
 
     upstream = HttpUpstreamClient(upstream_url, headers=headers, timeout=timeout)
-    with SQLiteWALStore(db_path) as store:
+    with contextlib.closing(open_wal_store(store_spec, db_path=db_path)) as store:
         recovered = recover_stale_inflight(store, stale_after_seconds=30.0)
         if recovered:
             sys.stderr.write(
                 f"[txunwind] Crash recovery: recovered {recovered} stale interrupted "
                 "in-flight record(s).\n"
             )
+        wal_label = getattr(store, "db_path", None) or store_spec or type(store).__name__
         sys.stderr.write(
             f"[txunwind] HTTP MCP proxy listening on http://{host}:{port}/mcp "
-            f"-> {upstream_url} (WAL: {store.db_path})\n"
+            f"-> {upstream_url} (WAL: {wal_label})\n"
         )
         sys.stderr.flush()
         app = create_http_proxy_app(
