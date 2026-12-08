@@ -558,3 +558,191 @@ def saga_tool(
     if func is not None:
         return _decorate(func)
     return _decorate
+
+
+def _wrap_auto_compensator(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Adapt a Python compensation callable so `@txunwind.undo(fn)` needs no explicit arg_mapping."""
+    sig = inspect.signature(fn)
+    params = [
+        p
+        for p in sig.parameters.values()
+        if p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    ]
+
+    def _resolve_kwargs(output: Mapping[str, Any], inp: Mapping[str, Any]) -> dict[str, Any]:
+        if not params:
+            return {}
+        if len(params) == 1:
+            p = params[0]
+            if p.name in output:
+                return {p.name: output[p.name]}
+            if "id" in output:
+                return {p.name: output["id"]}
+            if "result" in output:
+                return {p.name: output["result"]}
+            if p.name in inp:
+                return {p.name: inp[p.name]}
+            if len(output) == 1:
+                return {p.name: next(iter(output.values()))}
+            if p.default is not inspect.Parameter.empty:
+                return {}
+            fn_label = getattr(fn, "__name__", type(fn).__name__)
+            raise ValueError(
+                f"Auto-mapping for '{fn_label}' could not resolve parameter '{p.name}' "
+                f"from output keys {sorted(output)} or input keys {sorted(inp)}. "
+                "Pass an explicit arg_mapping={...} to @txunwind.undo()."
+            )
+
+        resolved: dict[str, Any] = {}
+        for p in params:
+            if p.name in output:
+                resolved[p.name] = output[p.name]
+            elif p.name in inp:
+                resolved[p.name] = inp[p.name]
+            elif p.name.endswith("_id") and "id" in output:
+                resolved[p.name] = output["id"]
+            elif p.default is inspect.Parameter.empty:
+                fn_label = getattr(fn, "__name__", type(fn).__name__)
+                raise ValueError(
+                    f"Auto-mapping for '{fn_label}' could not resolve parameter "
+                    f"'{p.name}'. Pass an explicit arg_mapping={{...}} to @txunwind.undo()."
+                )
+        return resolved
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def _async_auto(_output: Mapping[str, Any], _input: Mapping[str, Any]) -> Any:
+            return await invoke_with_signature(fn, sig, _resolve_kwargs(_output, _input))
+
+        return _async_auto
+
+    @functools.wraps(fn)
+    def _sync_auto(_output: Mapping[str, Any], _input: Mapping[str, Any]) -> Any:
+        return invoke_with_signature(fn, sig, _resolve_kwargs(_output, _input))
+
+    return _sync_auto
+
+
+def undo(
+    compensate_with: str | Callable[..., Any],
+    *,
+    arg_mapping: dict[str, Any] | None = None,
+    pre_fetch: PreFetchSpec | str | Callable[..., Any] | None = None,
+    pre_fetch_mapping: dict[str, Any] | None = None,
+    tier: ReversibilityTier | str = ReversibilityTier.REVERSIBLE,
+    dedupe_within_tx: DedupePolicy | str = DedupePolicy.NONE,
+    name: str | None = None,
+    description: str | None = None,
+) -> Callable[[F], F]:
+    """Ultra-concise decorator for reversible/compensatable tools with automatic argument mapping.
+
+    Example:
+        @txunwind.undo(delete_issue)
+        def create_issue(title: str) -> dict[str, str]: ...
+    """
+    comp_target: str | Callable[..., Any] = compensate_with
+    effective_mapping = arg_mapping
+    if effective_mapping is None and callable(compensate_with):
+        comp_target = _wrap_auto_compensator(compensate_with)
+        effective_mapping = {"_output": "$.output", "_input": "$.input"}
+
+    return saga_tool(
+        name=name,
+        tier=tier,
+        compensate_with=comp_target,
+        arg_mapping=effective_mapping,
+        pre_fetch=pre_fetch,
+        pre_fetch_mapping=pre_fetch_mapping,
+        dedupe_within_tx=dedupe_within_tx,
+        description=description,
+    )
+
+
+@overload
+def defer(
+    func: F,
+    *,
+    name: str | None = None,
+    dedupe_within_tx: DedupePolicy | str = DedupePolicy.NONE,
+    synthetic_receipt_template: dict[str, Any] | None = None,
+    description: str | None = None,
+) -> F: ...
+
+
+@overload
+def defer(
+    func: None = None,
+    *,
+    name: str | None = None,
+    dedupe_within_tx: DedupePolicy | str = DedupePolicy.NONE,
+    synthetic_receipt_template: dict[str, Any] | None = None,
+    description: str | None = None,
+) -> Callable[[F], F]: ...
+
+
+def defer(
+    func: F | None = None,
+    *,
+    name: str | None = None,
+    dedupe_within_tx: DedupePolicy | str = DedupePolicy.NONE,
+    synthetic_receipt_template: dict[str, Any] | None = None,
+    description: str | None = None,
+) -> F | Callable[[F], F]:
+    """Ultra-concise decorator for irreversible tools deferred in the Outbox until commit.
+
+    Example:
+        @txunwind.defer
+        def send_email(to: str, subject: str) -> dict[str, str]: ...
+    """
+    decorator = saga_tool(
+        name=name,
+        tier=ReversibilityTier.IRREVERSIBLE,
+        execution_mode=ExecutionMode.DEFER_UNTIL_COMMIT,
+        dedupe_within_tx=dedupe_within_tx,
+        synthetic_receipt_template=synthetic_receipt_template,
+        description=description,
+    )
+    if func is not None:
+        return decorator(func)
+    return decorator
+
+
+@overload
+def read_only(
+    func: F,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> F: ...
+
+
+@overload
+def read_only(
+    func: None = None,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> Callable[[F], F]: ...
+
+
+def read_only(
+    func: F | None = None,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+) -> F | Callable[[F], F]:
+    """Ultra-concise decorator for read-only tools (passed through and skipped on rollback)."""
+    decorator = saga_tool(
+        name=name,
+        tier=ReversibilityTier.READ_ONLY,
+        description=description,
+    )
+    if func is not None:
+        return decorator(func)
+    return decorator

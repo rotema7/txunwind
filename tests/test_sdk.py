@@ -499,3 +499,57 @@ async def test_top_level_one_line_atransaction() -> None:
         await send_async("hello")
 
     assert sent == ["hello"]
+
+
+def test_sugar_decorators_undo_defer_and_read_only() -> None:
+    import txunwind
+
+    deleted: list[str] = []
+    voided: list[str] = []
+    sent: list[str] = []
+
+    def delete_issue(issue_id: str) -> dict[str, str]:
+        deleted.append(issue_id)
+        return {"deleted": issue_id}
+
+    def void_invoice(invoice_id: str) -> dict[str, str]:
+        voided.append(invoice_id)
+        return {"voided": invoice_id}
+
+    @txunwind.read_only
+    def fetch_customer(cid: str) -> dict[str, str]:
+        return {"id": cid, "name": "Acme"}
+
+    @txunwind.undo(delete_issue)
+    def create_issue(title: str) -> dict[str, str]:
+        return {"id": f"ISS-{title}"}
+
+    @txunwind.undo(void_invoice)
+    def create_invoice(amount: int) -> str:
+        return f"inv_{amount}"
+
+    @txunwind.defer
+    def send_email(to: str, subject: str) -> dict[str, str]:
+        sent.append(f"{to}:{subject}")
+        return {"sent": "yes"}
+
+    with (
+        pytest.raises(RuntimeError, match="step 4 fail"),
+        txunwind.transaction(store="sqlite:///:memory:"),
+    ):
+        assert fetch_customer("c1")["name"] == "Acme"
+        assert create_issue("101") == {"id": "ISS-101"}
+        assert create_invoice(500) == "inv_500"
+        receipt = send_email("cfo@acme.test", "Welcome")
+        assert receipt["status"] == "staged_for_commit"
+        raise RuntimeError("step 4 fail")
+
+    assert deleted == ["ISS-101"]
+    assert voided == ["inv_500"]
+    assert sent == []
+
+    with txunwind.transaction(store="sqlite:///:memory:"):
+        create_issue("102")
+        send_email("cfo@acme.test", "Confirmed")
+
+    assert sent == ["cfo@acme.test:Confirmed"]

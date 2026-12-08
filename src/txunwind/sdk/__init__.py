@@ -9,14 +9,17 @@ from txunwind.sdk.client import (
     atransaction,
     transaction,
 )
-from txunwind.sdk.decorators import get_active_transaction, saga_tool
+from txunwind.sdk.decorators import defer, get_active_transaction, read_only, saga_tool, undo
 
 __all__ = [
     "ActiveTransaction",
     "Saga",
     "TransactionHandle",
     "atransaction",
+    "defer",
     "get_active_transaction",
+    "read_only",
     "saga_tool",
     "transaction",
+    "undo",
 ]

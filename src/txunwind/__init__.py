@@ -51,9 +51,12 @@ from txunwind.sdk import (
     Saga,
     TransactionHandle,
     atransaction,
+    defer,
     get_active_transaction,
+    read_only,
     saga_tool,
     transaction,
+    undo,
 )
 from txunwind.store import PostgresWALStore, SQLiteWALStore, WALStore, open_wal_store
 
@@ -110,11 +113,14 @@ __all__ = [
     "WALStore",
     "__version__",
     "atransaction",
+    "defer",
     "get_active_transaction",
     "load_manifest",
     "load_manifest_from_dict",
     "load_manifest_from_yaml",
     "open_wal_store",
+    "read_only",
     "saga_tool",
     "transaction",
+    "undo",
 ]
