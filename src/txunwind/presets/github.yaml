@@ -1,0 +1,84 @@
+# Community starter preset for GitHub-style MCP tools.
+# Independent open-source template — not affiliated with or endorsed by GitHub.
+version: "1"
+tools:
+  github.get_issue:
+    tier: read_only
+    description: Fetch an issue for inspection or pre-state capture.
+
+  github.list_issues:
+    tier: read_only
+    description: List repository issues.
+
+  github.get_pull_request:
+    tier: read_only
+    description: Fetch pull request details.
+
+  github.create_issue:
+    tier: compensatable
+    dedupe_within_tx: return_cached
+    description: Create an issue (compensated by closing it on rollback).
+    compensate_with: github.update_issue
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      issue_number: "$.output.number"
+      state: "closed"
+
+  github.update_issue:
+    tier: reversible
+    description: Update an issue with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: github.get_issue
+      arg_mapping:
+        owner: "$.input.owner"
+        repo: "$.input.repo"
+        issue_number: "$.input.issue_number"
+    compensate_with: github.update_issue
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      issue_number: "$.input.issue_number"
+      title: "$.pre_state.title"
+      body: "$.pre_state.body"
+      state: "$.pre_state.state"
+
+  github.create_branch:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Create a git branch (deleted on rollback).
+    compensate_with: github.delete_branch
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      branch: "$.input.branch"
+
+  github.create_pull_request:
+    tier: compensatable
+    dedupe_within_tx: return_cached
+    description: Open a pull request (closed on rollback).
+    compensate_with: github.update_pull_request
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      pull_number: "$.output.number"
+      state: "closed"
+
+  github.add_issue_comment:
+    tier: reversible
+    description: Post an issue comment (deleted on rollback).
+    compensate_with: github.delete_issue_comment
+    arg_mapping:
+      owner: "$.input.owner"
+      repo: "$.input.repo"
+      comment_id: "$.output.id"
+
+  github.merge_pull_request:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Merge a pull request (deferred in Outbox until transaction commit).
+
+  github.create_release:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Publish a release (deferred in Outbox until transaction commit).

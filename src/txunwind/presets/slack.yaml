@@ -1,0 +1,46 @@
+# Community starter preset for Slack-style Messaging MCP tools.
+# Independent open-source template — not affiliated with or endorsed by Slack.
+version: "1"
+tools:
+  slack.list_channels:
+    tier: read_only
+    description: List workspace channels.
+
+  slack.get_channel_info:
+    tier: read_only
+    description: Fetch channel metadata for inspection or pre-state capture.
+
+  slack.get_channel_history:
+    tier: read_only
+    description: Read recent channel messages.
+
+  slack.add_reaction:
+    tier: reversible
+    description: Add an emoji reaction (removed on rollback).
+    compensate_with: slack.remove_reaction
+    arg_mapping:
+      channel: "$.input.channel"
+      timestamp: "$.input.timestamp"
+      name: "$.input.name"
+
+  slack.set_channel_topic:
+    tier: reversible
+    description: Update channel topic with pre-state capture to restore prior topic.
+    pre_fetch:
+      tool: slack.get_channel_info
+      arg_mapping:
+        channel: "$.input.channel"
+    compensate_with: slack.set_channel_topic
+    arg_mapping:
+      channel: "$.input.channel"
+      topic: "$.pre_state.topic.value"
+
+  slack.post_message:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Post a message to a channel or DM (deferred in Outbox until commit).
+
+  slack.invite_user:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Invite a user to a channel (deferred in Outbox until commit).

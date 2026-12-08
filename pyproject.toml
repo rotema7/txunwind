@@ -1,0 +1,111 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "txunwind"
+version = "0.1.0"
+description = "Transactions, dry-run staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+authors = [
+    { name = "txunwind contributors" },
+]
+keywords = [
+    "ai-agents",
+    "mcp",
+    "model-context-protocol",
+    "saga",
+    "rollback",
+    "transactions",
+    "outbox",
+    "write-ahead-log",
+    "distributed-systems",
+    "guardrails",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
+dependencies = [
+    "anyio>=4.6,<5",
+    "httpx>=0.28,<1",
+    "pydantic>=2.9,<3",
+    "pyyaml>=6.0.2,<7",
+    "rich>=13.9,<16",
+    "starlette>=0.41,<1",
+    "typer>=0.15,<1",
+    "uvicorn>=0.32,<1",
+]
+
+[project.scripts]
+txunwind = "txunwind.cli.app:main"
+
+[project.urls]
+Homepage = "https://github.com/txunwind/txunwind"
+Repository = "https://github.com/txunwind/txunwind"
+Issues = "https://github.com/txunwind/txunwind/issues"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+    "types-PyYAML>=6.0.12",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/txunwind"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+    "TCH",
+    "RUF",
+]
+ignore = [
+    "E501",
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["txunwind"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+warn_unused_ignores = true
+disallow_any_generics = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"

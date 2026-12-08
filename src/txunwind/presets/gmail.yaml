@@ -1,0 +1,41 @@
+# Community starter preset for Gmail-style Email MCP tools.
+# Independent open-source template — not affiliated with or endorsed by Google.
+version: "1"
+tools:
+  gmail.list_messages:
+    tier: read_only
+    description: Search or list mailbox messages.
+
+  gmail.get_message:
+    tier: read_only
+    description: Fetch a message by ID.
+
+  gmail.get_draft:
+    tier: read_only
+    description: Fetch a draft by ID.
+
+  gmail.create_draft:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Create an email draft (deleted on rollback).
+    compensate_with: gmail.delete_draft
+    arg_mapping:
+      draft_id: "$.output.id"
+
+  gmail.add_label:
+    tier: reversible
+    description: Apply a label to a message (removed on rollback).
+    compensate_with: gmail.remove_label
+    arg_mapping:
+      message_id: "$.input.message_id"
+      label_id: "$.input.label_id"
+
+  gmail.send_email:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Send an outbound email (deferred in Outbox until commit).
+
+  gmail.send_draft:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    description: Send an existing draft (deferred in Outbox until commit).

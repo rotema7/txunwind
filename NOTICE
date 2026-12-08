@@ -1,0 +1,22 @@
+txunwind
+Copyright 2026 txunwind contributors
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for full terms.
+
+DISCLAIMER & OPERATIONAL NOTICE
+-------------------------------
+This software is provided "AS IS", without warranty of any kind, express or
+implied. Automated compensating transactions and rollbacks executed against
+third-party APIs or MCP servers are inherently best-effort and depend on
+upstream API semantics, network reliability, permissions, and user-authored
+compensation mappings. Users bear sole responsibility for validating manifests,
+testing compensation flows in non-production environments, monitoring Dead
+Letter Queue (DLQ) alerts, and operating this software in production.
+
+THIRD-PARTY NAMES
+-----------------
+Preset YAML templates reference tool and API naming conventions solely for
+interoperability. txunwind is an independent open-source project and is not
+affiliated with, endorsed by, or sponsored by any third-party service provider
+mentioned in presets or documentation.

@@ -1,0 +1,48 @@
+# Community starter preset for Linear-style MCP tools.
+# Independent open-source template — not affiliated with or endorsed by Linear.
+version: "1"
+tools:
+  linear.get_issue:
+    tier: read_only
+    description: Fetch an issue by ID for inspection or pre-state capture.
+
+  linear.list_issues:
+    tier: read_only
+    description: Query issues in a team or project.
+
+  linear.create_issue:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    description: Create an issue (deleted on rollback).
+    compensate_with: linear.delete_issue
+    arg_mapping:
+      issue_id: "$.output.id"
+
+  linear.update_issue:
+    tier: reversible
+    description: Update an issue with pre-state capture to restore prior fields on rollback.
+    pre_fetch:
+      tool: linear.get_issue
+      arg_mapping:
+        issue_id: "$.input.issue_id"
+    compensate_with: linear.update_issue
+    arg_mapping:
+      issue_id: "$.input.issue_id"
+      title: "$.pre_state.title"
+      state_id: "$.pre_state.state_id"
+      priority: "$.pre_state.priority"
+
+  linear.create_comment:
+    tier: reversible
+    description: Add a comment to an issue (deleted on rollback).
+    compensate_with: linear.delete_comment
+    arg_mapping:
+      comment_id: "$.output.id"
+
+  linear.add_issue_label:
+    tier: reversible
+    description: Attach a label to an issue (removed on rollback).
+    compensate_with: linear.remove_issue_label
+    arg_mapping:
+      issue_id: "$.input.issue_id"
+      label_id: "$.input.label_id"
