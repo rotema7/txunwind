@@ -1,0 +1,137 @@
+# Community starter preset for Notion-style Workspace MCP tools.
+# Independent open-source template — not affiliated with or endorsed by Notion.
+version: "1"
+tools:
+  notion.get_page:
+    tier: read_only
+    aliases:
+      - notion_get_page
+      - mcp__notion__get_page
+      - mcp__notion__retrieve_page
+    description: Fetch a page and its properties for inspection or pre-state capture.
+
+  notion.search:
+    tier: read_only
+    aliases:
+      - notion_search
+      - mcp__notion__search
+      - mcp__notion__post_search
+    description: Search workspace pages and databases.
+
+  notion.get_database:
+    tier: read_only
+    aliases:
+      - notion_get_database
+      - mcp__notion__get_database
+      - mcp__notion__retrieve_database
+    description: Fetch database schema and metadata for inspection or pre-state capture.
+
+  notion.query_database:
+    tier: read_only
+    aliases:
+      - notion_query_database
+      - mcp__notion__query_database
+      - mcp__notion__post_database_query
+    description: Query pages inside a database.
+
+  notion.get_block_children:
+    tier: read_only
+    aliases:
+      - notion_get_block_children
+      - mcp__notion__get_block_children
+    description: List child blocks of a page or block.
+
+  notion.list_comments:
+    tier: read_only
+    aliases:
+      - notion_list_comments
+      - mcp__notion__list_comments
+    description: List discussion comments on a page or block.
+
+  notion.create_page:
+    tier: compensatable
+    dedupe_within_tx: return_cached
+    aliases:
+      - notion_create_page
+      - mcp__notion__create_page
+      - mcp__notion__post_page
+    description: Create a page (archived on rollback).
+    compensate_with: notion.update_page
+    arg_mapping:
+      page_id: "$.output.id"
+      archived: true
+
+  notion.update_page:
+    tier: reversible
+    aliases:
+      - notion_update_page
+      - mcp__notion__update_page
+      - mcp__notion__patch_page
+    description: Update page properties with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: notion.get_page
+      arg_mapping:
+        page_id: "$.input.page_id"
+    compensate_with: notion.update_page
+    arg_mapping:
+      page_id: "$.input.page_id"
+      properties: "$.pre_state.properties"
+      archived: "$.pre_state.archived"
+
+  # Assumes single-block append; for multi-block batches, override or split one block per call.
+  notion.append_block_children:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - notion_append_block_children
+      - mcp__notion__append_block_children
+      - mcp__notion__patch_block_children
+    description: Append a child block to a page or block (deleted on rollback).
+    compensate_with: notion.delete_block
+    arg_mapping:
+      block_id: "$.output.results[0].id"
+
+  notion.create_database:
+    tier: compensatable
+    dedupe_within_tx: return_cached
+    aliases:
+      - notion_create_database
+      - mcp__notion__create_database
+    description: Create a database (archived on rollback).
+    compensate_with: notion.update_database
+    arg_mapping:
+      database_id: "$.output.id"
+      archived: true
+
+  notion.update_database:
+    tier: reversible
+    aliases:
+      - notion_update_database
+      - mcp__notion__update_database
+    description: Update database metadata with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: notion.get_database
+      arg_mapping:
+        database_id: "$.input.database_id"
+    compensate_with: notion.update_database
+    arg_mapping:
+      database_id: "$.input.database_id"
+      title: "$.pre_state.title"
+      properties: "$.pre_state.properties"
+      archived: "$.pre_state.archived"
+
+  notion.create_comment:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - notion_create_comment
+      - mcp__notion__create_comment
+    description: Post a comment (notifying collaborators; deferred in Outbox until commit).
+
+  notion.delete_block:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - notion_delete_block
+      - mcp__notion__delete_block
+    description: Archive or delete a block (deferred in Outbox until transaction commit).

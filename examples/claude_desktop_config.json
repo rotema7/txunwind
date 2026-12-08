@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    "txunwind-demo": {
+      "command": "uvx",
+      "args": [
+        "txunwind",
+        "proxy",
+        "--demo",
+        "--db",
+        "/ABS/PATH/TO/.txunwind/demo.db",
+        "--",
+        "python",
+        "-m",
+        "txunwind.demo.mock_mcp_server"
+      ]
+    },
+    "linear-safe": {
+      "command": "uvx",
+      "args": [
+        "txunwind",
+        "proxy",
+        "--config",
+        "/ABS/PATH/TO/txunwind.yaml",
+        "--db",
+        "/ABS/PATH/TO/.txunwind/txunwind.db",
+        "--dry-run",
+        "--",
+        "npx",
+        "-y",
+        "your-upstream-mcp-server"
+      ],
+      "env": {
+        "LINEAR_API_KEY": "REPLACE_WITH_YOUR_API_KEY"
+      }
+    }
+  }
+}

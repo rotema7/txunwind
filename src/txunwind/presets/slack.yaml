@@ -4,19 +4,35 @@ version: "1"
 tools:
   slack.list_channels:
     tier: read_only
+    aliases:
+      - slack_list_channels
+      - mcp__slack__list_channels
+      - mcp__slack__slack_list_channels
     description: List workspace channels.
 
   slack.get_channel_info:
     tier: read_only
+    aliases:
+      - slack_get_channel_info
+      - mcp__slack__get_channel_info
+      - mcp__slack__slack_get_channel_info
     description: Fetch channel metadata for inspection or pre-state capture.
 
   slack.get_channel_history:
     tier: read_only
+    aliases:
+      - slack_get_channel_history
+      - mcp__slack__get_channel_history
+      - mcp__slack__slack_get_channel_history
     description: Read recent channel messages.
 
   slack.add_reaction:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - slack_add_reaction
+      - mcp__slack__add_reaction
+      - mcp__slack__slack_add_reaction
     description: Add an emoji reaction (removed on rollback).
     compensate_with: slack.remove_reaction
     arg_mapping:
@@ -27,6 +43,10 @@ tools:
   slack.remove_reaction:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - slack_remove_reaction
+      - mcp__slack__remove_reaction
+      - mcp__slack__slack_remove_reaction
     description: Remove an emoji reaction (re-added on rollback).
     compensate_with: slack.add_reaction
     arg_mapping:
@@ -38,6 +58,10 @@ tools:
   # conversations.info envelopes, override topic to "$.pre_state.channel.topic.value".
   slack.set_channel_topic:
     tier: reversible
+    aliases:
+      - slack_set_channel_topic
+      - mcp__slack__set_channel_topic
+      - mcp__slack__slack_set_channel_topic
     description: Update channel topic with pre-state capture to restore prior topic.
     pre_fetch:
       tool: slack.get_channel_info
@@ -51,9 +75,17 @@ tools:
   slack.post_message:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - slack_post_message
+      - mcp__slack__post_message
+      - mcp__slack__slack_post_message
     description: Post a message to a channel or DM (deferred in Outbox until commit).
 
   slack.invite_user:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - slack_invite_user
+      - mcp__slack__invite_user
+      - mcp__slack__slack_invite_user
     description: Invite a user to a channel (deferred in Outbox until commit).

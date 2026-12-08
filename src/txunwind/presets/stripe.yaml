@@ -4,23 +4,46 @@ version: "1"
 tools:
   stripe.get_customer:
     tier: read_only
+    aliases:
+      - stripe_get_customer
+      - stripe_retrieve_customer
+      - mcp__stripe__get_customer
+      - mcp__stripe__retrieve_customer
     description: Retrieve a customer record.
 
   stripe.get_invoice:
     tier: read_only
+    aliases:
+      - stripe_get_invoice
+      - stripe_retrieve_invoice
+      - mcp__stripe__get_invoice
+      - mcp__stripe__retrieve_invoice
     description: Retrieve an invoice record.
 
   stripe.get_subscription:
     tier: read_only
+    aliases:
+      - stripe_get_subscription
+      - stripe_retrieve_subscription
+      - mcp__stripe__get_subscription
+      - mcp__stripe__retrieve_subscription
     description: Retrieve a subscription record.
 
   stripe.get_payment_intent:
     tier: read_only
+    aliases:
+      - stripe_get_payment_intent
+      - stripe_retrieve_payment_intent
+      - mcp__stripe__get_payment_intent
+      - mcp__stripe__retrieve_payment_intent
     description: Retrieve a payment intent.
 
   stripe.create_customer:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - stripe_create_customer
+      - mcp__stripe__create_customer
     description: Create a customer (deleted on rollback).
     compensate_with: stripe.delete_customer
     arg_mapping:
@@ -29,6 +52,9 @@ tools:
   # Note: adapt arg_mapping fields if your MCP server omits nullable keys from get_customer.
   stripe.update_customer:
     tier: reversible
+    aliases:
+      - stripe_update_customer
+      - mcp__stripe__update_customer
     description: Update customer metadata with automatic pre-state capture.
     pre_fetch:
       tool: stripe.get_customer
@@ -44,6 +70,9 @@ tools:
   stripe.create_invoice:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - stripe_create_invoice
+      - mcp__stripe__create_invoice
     description: Create a draft invoice (deleted on rollback).
     compensate_with: stripe.delete_invoice
     arg_mapping:
@@ -52,6 +81,9 @@ tools:
   stripe.create_subscription:
     tier: compensatable
     dedupe_within_tx: return_cached
+    aliases:
+      - stripe_create_subscription
+      - mcp__stripe__create_subscription
     description: Create a subscription (canceled on rollback).
     compensate_with: stripe.cancel_subscription
     arg_mapping:
@@ -60,6 +92,9 @@ tools:
   stripe.create_payment_intent:
     tier: compensatable
     dedupe_within_tx: return_cached
+    aliases:
+      - stripe_create_payment_intent
+      - mcp__stripe__create_payment_intent
     description: Create a payment intent (canceled on rollback).
     compensate_with: stripe.cancel_payment_intent
     arg_mapping:
@@ -68,6 +103,9 @@ tools:
   stripe.create_charge:
     tier: compensatable
     dedupe_within_tx: reject
+    aliases:
+      - stripe_create_charge
+      - mcp__stripe__create_charge
     description: Charge a payment method (refunded on rollback; duplicate retries rejected).
     compensate_with: stripe.create_refund
     arg_mapping:
@@ -76,14 +114,23 @@ tools:
   stripe.finalize_invoice:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - stripe_finalize_invoice
+      - mcp__stripe__finalize_invoice
     description: Finalize and issue an invoice (deferred until transaction commit).
 
   stripe.void_invoice:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - stripe_void_invoice
+      - mcp__stripe__void_invoice
     description: Void a finalized open invoice (deferred until transaction commit).
 
   stripe.create_payout:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - stripe_create_payout
+      - mcp__stripe__create_payout
     description: Initiate a bank payout (deferred until transaction commit).

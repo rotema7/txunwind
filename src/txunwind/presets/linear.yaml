@@ -4,15 +4,26 @@ version: "1"
 tools:
   linear.get_issue:
     tier: read_only
+    aliases:
+      - linear_get_issue
+      - mcp__linear__get_issue
     description: Fetch an issue by ID for inspection or pre-state capture.
 
   linear.list_issues:
     tier: read_only
+    aliases:
+      - linear_list_issues
+      - linear_search_issues
+      - mcp__linear__list_issues
+      - mcp__linear__search_issues
     description: Query issues in a team or project.
 
   linear.create_issue:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - linear_create_issue
+      - mcp__linear__create_issue
     description: Create an issue (deleted on rollback).
     compensate_with: linear.delete_issue
     arg_mapping:
@@ -20,6 +31,9 @@ tools:
 
   linear.update_issue:
     tier: reversible
+    aliases:
+      - linear_update_issue
+      - mcp__linear__update_issue
     description: Update an issue with pre-state capture to restore prior fields on rollback.
     pre_fetch:
       tool: linear.get_issue
@@ -35,6 +49,11 @@ tools:
   linear.create_comment:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - linear_create_comment
+      - linear_add_comment
+      - mcp__linear__create_comment
+      - mcp__linear__add_comment
     description: Add a comment to an issue (deleted on rollback).
     compensate_with: linear.delete_comment
     arg_mapping:
@@ -43,6 +62,9 @@ tools:
   linear.add_issue_label:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - linear_add_issue_label
+      - mcp__linear__add_issue_label
     description: Attach a label to an issue (removed on rollback).
     compensate_with: linear.remove_issue_label
     arg_mapping:
@@ -52,6 +74,9 @@ tools:
   linear.remove_issue_label:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - linear_remove_issue_label
+      - mcp__linear__remove_issue_label
     description: Remove a label from an issue (re-attached on rollback).
     compensate_with: linear.add_issue_label
     arg_mapping:

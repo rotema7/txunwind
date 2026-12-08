@@ -1,0 +1,40 @@
+{
+  "mcpServers": {
+    "txunwind-demo": {
+      "command": "uvx",
+      "args": [
+        "txunwind",
+        "proxy",
+        "--demo",
+        "--db",
+        "/ABS/PATH/TO/.txunwind/demo.db",
+        "--",
+        "python",
+        "-m",
+        "txunwind.demo.mock_mcp_server"
+      ]
+    },
+    "github-safe": {
+      "command": "uvx",
+      "args": [
+        "txunwind",
+        "proxy",
+        "--config",
+        "/ABS/PATH/TO/txunwind.yaml",
+        "--db",
+        "/ABS/PATH/TO/.txunwind/txunwind.db",
+        "--dry-run",
+        "--",
+        "npx",
+        "-y",
+        "your-upstream-mcp-server"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "REPLACE_WITH_YOUR_TOKEN"
+      }
+    },
+    "txunwind-http-proxy": {
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}

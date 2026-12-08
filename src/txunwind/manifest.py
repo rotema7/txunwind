@@ -17,26 +17,45 @@ DEFAULT_MANIFEST_FILENAMES: tuple[str, ...] = ("txunwind.yaml", "txunwind.yml", 
 
 
 _TOOL_REPLACE_FIELDS: frozenset[str] = frozenset(
-    {"arg_mapping", "pre_fetch", "synthetic_receipt_template"}
+    {"aliases", "arg_mapping", "pre_fetch", "synthetic_receipt_template"}
 )
 _COMPENSATION_JSONPATH_ROOTS: frozenset[str] = frozenset({"input", "output", "pre_state"})
 _PREFETCH_JSONPATH_ROOTS: frozenset[str] = frozenset({"input"})
 
 
+def _shallow_copy_policy(policy: dict[str, Any]) -> dict[str, Any]:
+    """Copy a raw tool policy dict without sharing mutable list/dict containers."""
+    copied: dict[str, Any] = {}
+    for key, value in policy.items():
+        if isinstance(value, list):
+            copied[key] = list(value)
+        elif isinstance(value, dict):
+            copied[key] = dict(value)
+        else:
+            copied[key] = value
+    return copied
+
+
 def _merge_tool_policy(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
-    """Merge an overridden tool policy without leaking stale preset fields."""
+    """Merge an overridden tool policy without leaking stale preset fields or aliases."""
     if "tier" in override and override["tier"] != base.get("tier"):
-        return dict(override)
-    merged = dict(base)
+        return _shallow_copy_policy(override)
+    merged = _shallow_copy_policy(base)
     for key, value in override.items():
         if key in _TOOL_REPLACE_FIELDS or not isinstance(value, dict):
-            merged[key] = value
+            merged[key] = (
+                list(value)
+                if isinstance(value, list)
+                else dict(value)
+                if isinstance(value, dict)
+                else value
+            )
         else:
             existing = merged.get(key)
             if isinstance(existing, dict):
                 merged[key] = _deep_merge(existing, value)
             else:
-                merged[key] = value
+                merged[key] = dict(value)
     return merged
 
 

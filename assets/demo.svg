@@ -1,0 +1,293 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 622" width="880" height="622" role="img" aria-label="txunwind demo showing automatic Outbox discard and LIFO rollback after a failed agent step">
+  <title>txunwind demo — Transactions, Outbox Staging &amp; Automatic LIFO Rollback</title>
+  <style><![CDATA[
+    .term-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 13px;
+      fill: #e6edf3;
+    }
+    .title-text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 12.5px;
+      font-weight: 600;
+      fill: #8b949e;
+    }
+    .badge-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      fill: #58a6ff;
+      letter-spacing: 0.5px;
+    }
+    .dim { fill: #8b949e; }
+    .bold { font-weight: 700; }
+    .cyan { fill: #39c5cf; }
+    .blue { fill: #58a6ff; }
+    .green { fill: #3fb950; }
+    .yellow { fill: #d29922; }
+    .amber { fill: #e3b341; }
+    .red { fill: #f85149; }
+    .magenta { fill: #bc8cff; }
+    .white { fill: #f0f6fc; }
+    .tbl-hdr {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 700;
+      fill: #8b949e;
+    }
+    .tbl-cell {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      fill: #e6edf3;
+    }
+
+    /* 18-second looping timeline — every step reveals cleanly, holds ~6s on final summary, then restarts */
+    .cursor {
+      animation: blink 1s step-end infinite;
+    }
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .s0  { opacity: 0; animation: show0  18s ease-out infinite; }
+    .s1  { opacity: 0; animation: show1  18s ease-out infinite; }
+    .s2  { opacity: 0; animation: show2  18s ease-out infinite; }
+    .s3  { opacity: 0; animation: show3  18s ease-out infinite; }
+    .s4  { opacity: 0; animation: show4  18s ease-out infinite; }
+    .s5  { opacity: 0; animation: show5  18s ease-out infinite; }
+    .s6  { opacity: 0; animation: show6  18s ease-out infinite; }
+    .s7  { opacity: 0; animation: show7  18s ease-out infinite; }
+    .s8  { opacity: 0; animation: show8  18s ease-out infinite; }
+    .s9  { opacity: 0; animation: show9  18s ease-out infinite; }
+    .s10 { opacity: 0; animation: show10 18s ease-out infinite; }
+
+    @keyframes show0  { 0%, 2%  { opacity: 0; } 4%,  94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show1  { 0%, 7%  { opacity: 0; } 9%,  94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show2  { 0%, 13% { opacity: 0; } 15%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show3  { 0%, 19% { opacity: 0; } 21%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show4  { 0%, 25% { opacity: 0; } 27%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show5  { 0%, 33% { opacity: 0; } 35%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show6  { 0%, 41% { opacity: 0; } 43%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show7  { 0%, 46% { opacity: 0; } 48%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show8  { 0%, 50% { opacity: 0; } 52%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show9  { 0%, 54% { opacity: 0; } 56%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes show10 { 0%, 59% { opacity: 0; } 62%, 94% { opacity: 1; } 98%, 100% { opacity: 0; } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .s0, .s1, .s2, .s3, .s4, .s5, .s6, .s7, .s8, .s9, .s10 {
+        animation: none;
+        opacity: 1;
+      }
+      .cursor {
+        animation: none;
+        opacity: 1;
+      }
+    }
+  ]]></style>
+
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#090d12"/>
+    </linearGradient>
+    <linearGradient id="titlebar-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c2128"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <clipPath id="win-clip">
+      <rect x="8" y="8" width="864" height="606" rx="12" ry="12"/>
+    </clipPath>
+  </defs>
+
+  <!-- Outer subtle frame -->
+  <rect x="8" y="8" width="864" height="606" rx="12" ry="12" fill="url(#bg-grad)" stroke="#30363d" stroke-width="1.2"/>
+
+  <g clip-path="url(#win-clip)">
+    <!-- macOS title bar -->
+    <rect x="8" y="8" width="864" height="38" fill="url(#titlebar-grad)"/>
+    <line x1="8" y1="46" x2="872" y2="46" stroke="#30363d" stroke-width="1"/>
+
+    <!-- Window traffic lights -->
+    <circle cx="30" cy="27" r="6" fill="#ff5f56"/>
+    <circle cx="50" cy="27" r="6" fill="#ffbd2e"/>
+    <circle cx="70" cy="27" r="6" fill="#27c93f"/>
+
+    <!-- Title & badge -->
+    <text x="440" y="31" text-anchor="middle" class="title-text">txunwind — zsh — 100×32</text>
+    <rect x="752" y="17" width="104" height="20" rx="10" fill="#13233a" stroke="#1f6feb" stroke-width="0.9"/>
+    <text x="804" y="31" text-anchor="middle" class="badge-text">ZERO API KEYS</text>
+
+    <!-- Command prompt (always visible) -->
+    <text x="28" y="72" class="term-text">
+      <tspan class="cyan bold">$</tspan><tspan xml:space="preserve"> </tspan><tspan class="white bold">uvx txunwind demo</tspan>
+    </text>
+    <rect x="180" y="60" width="7.5" height="15" rx="1" fill="#39c5cf" class="cursor"/>
+
+    <!-- Demo banner + Transaction started -->
+    <g class="s0">
+      <rect x="28" y="84" width="824" height="44" rx="6" fill="#111923" stroke="#39c5cf" stroke-width="1"/>
+      <text x="42" y="102" class="term-text">
+        <tspan class="cyan bold">txunwind demo</tspan>
+        <tspan class="dim">  ·  </tspan>
+        <tspan class="white bold">Zero-API-Key Agentic Saga Demo</tspan>
+      </text>
+      <text x="42" y="120" class="term-text">
+        <tspan class="cyan">CRM</tspan><tspan class="dim"> · </tspan>
+        <tspan class="blue">Billing</tspan><tspan class="dim"> · </tspan>
+        <tspan class="green">Tickets</tspan><tspan class="dim"> · </tspan>
+        <tspan class="amber">Email (Irreversible Outbox)</tspan>
+        <tspan class="dim">   │   Scenario: </tspan>
+        <tspan class="magenta bold">AUTOMATIC LIFO ROLLBACK</tspan>
+      </text>
+
+      <text x="28" y="150" class="term-text">
+        <tspan class="cyan bold">▶ Transaction started:</tspan>
+        <tspan class="white bold"> tx_01a25451d76ac84c6c825817</tspan>
+      </text>
+    </g>
+
+    <!-- Step 1: crm.update_deal -->
+    <g class="s1">
+      <text x="28" y="176" class="term-text">
+        <tspan class="green bold">  ✓ Step 1</tspan>
+        <tspan class="white bold">  crm.update_deal</tspan>
+        <tspan class="green">  (reversible + pre_fetch)</tspan>
+      </text>
+      <text x="28" y="194" class="term-text">
+        <tspan class="dim">            deal_acme_42: stage='proposal' → </tspan>
+        <tspan class="white bold">'closed_won'</tspan>
+        <tspan class="dim"> (pre_state captured)</tspan>
+      </text>
+    </g>
+
+    <!-- Step 2: billing.create_invoice -->
+    <g class="s2">
+      <text x="28" y="218" class="term-text">
+        <tspan class="green bold">  ✓ Step 2</tspan>
+        <tspan class="white bold">  billing.create_invoice</tspan>
+        <tspan class="blue">  (compensatable)</tspan>
+      </text>
+      <text x="28" y="236" class="term-text">
+        <tspan class="dim">            created invoice_id=</tspan>
+        <tspan class="white bold">inv_0001</tspan>
+        <tspan class="dim"> ($24,000)</tspan>
+      </text>
+    </g>
+
+    <!-- Step 3: tickets.create_issue -->
+    <g class="s3">
+      <text x="28" y="260" class="term-text">
+        <tspan class="green bold">  ✓ Step 3</tspan>
+        <tspan class="white bold">  tickets.create_issue</tspan>
+        <tspan class="green">  (reversible)</tspan>
+      </text>
+      <text x="28" y="278" class="term-text">
+        <tspan class="dim">            created ticket=</tspan>
+        <tspan class="white bold">ONBOARD-101</tspan>
+      </text>
+    </g>
+
+    <!-- Step 4: email.send_email -> STAGED -->
+    <g class="s4">
+      <rect x="28" y="288" width="824" height="40" rx="5" fill="#1e1a10" stroke="#9e6a03" stroke-width="0.9"/>
+      <text x="28" y="304" class="term-text">
+        <tspan class="amber bold">  ⏸ Step 4</tspan>
+        <tspan class="white bold">  email.send_email</tspan>
+        <tspan class="amber bold">  (irreversible → STAGED IN OUTBOX)</tspan>
+      </text>
+      <text x="28" y="321" class="term-text">
+        <tspan class="dim">            receipt=</tspan>
+        <tspan class="amber">stg_01a25451d773ebc0</tspan>
+        <tspan class="dim">  (actual emails sent so far: </tspan>
+        <tspan class="green bold">0</tspan>
+        <tspan class="dim">)</tspan>
+      </text>
+    </g>
+
+    <!-- Step 5: billing.capture_payment FAILS -->
+    <g class="s5">
+      <rect x="28" y="336" width="824" height="40" rx="5" fill="#211215" stroke="#da3633" stroke-width="0.9"/>
+      <text x="28" y="352" class="term-text">
+        <tspan class="red bold">  ✗ Step 5</tspan>
+        <tspan class="white bold">  billing.capture_payment</tspan>
+        <tspan class="red bold">  FAILED (agent hallucinated acct_INVALID_999)</tspan>
+      </text>
+      <text x="28" y="369" class="term-text">
+        <tspan class="red">            ToolExecutionError: Unknown payment account 'acct_INVALID_999'</tspan>
+      </text>
+    </g>
+
+    <!-- Automatic Unwind Header + Outbox Discard -->
+    <g class="s6">
+      <text x="28" y="399" class="term-text">
+        <tspan class="magenta bold">⏪ Automatic Outbox discard &amp; LIFO rollback (3 → 2 → 1)...</tspan>
+      </text>
+      <text x="28" y="421" class="term-text">
+        <tspan class="amber bold">  ⊘ Discarded Outbox</tspan>
+        <tspan class="white bold">  email.send_email</tspan>
+        <tspan class="dim"> (stg_01a25451d773ebc0) — </tspan>
+        <tspan class="green bold">0 emails sent</tspan>
+      </text>
+    </g>
+
+    <!-- LIFO Rollback Steps 3 -> 2 -> 1 -->
+    <g class="s7">
+      <text x="28" y="440" class="term-text">
+        <tspan class="cyan bold">  ↩ Unwound Step 3</tspan>
+        <tspan class="white bold">    tickets.delete_issue</tspan>
+        <tspan class="dim">({'issue_id': 'ONBOARD-101'})</tspan>
+      </text>
+    </g>
+    <g class="s8">
+      <text x="28" y="459" class="term-text">
+        <tspan class="cyan bold">  ↩ Unwound Step 2</tspan>
+        <tspan class="white bold">    billing.void_invoice</tspan>
+        <tspan class="dim">({'invoice_id': 'inv_0001'})</tspan>
+      </text>
+    </g>
+    <g class="s9">
+      <text x="28" y="478" class="term-text">
+        <tspan class="cyan bold">  ↩ Unwound Step 1</tspan>
+        <tspan class="white bold">    crm.update_deal</tspan>
+        <tspan class="dim">({'deal_id': 'deal_acme_42', 'stage': 'proposal'})</tspan>
+      </text>
+    </g>
+
+    <!-- Compact Verification Summary + Final Green Banner -->
+    <g class="s10">
+      <rect x="28" y="492" width="824" height="84" rx="6" fill="#101820" stroke="#238636" stroke-width="1"/>
+      <line x1="28" y1="515" x2="852" y2="515" stroke="#21262d" stroke-width="1"/>
+
+      <!-- Table headers -->
+      <text x="44"  y="508" class="tbl-hdr">EXTERNAL STATE VERIFICATION</text>
+      <text x="415" y="508" text-anchor="middle" class="tbl-hdr">BEFORE TX</text>
+      <text x="580" y="508" text-anchor="middle" class="tbl-hdr">PEAK (STEP 4)</text>
+      <text x="755" y="508" text-anchor="middle" class="tbl-hdr">AFTER UNWIND</text>
+
+      <!-- Row 1 -->
+      <text x="44"  y="532" class="tbl-cell bold">CRM deal_acme_42 stage</text>
+      <text x="415" y="532" text-anchor="middle" class="tbl-cell dim">proposal</text>
+      <text x="580" y="532" text-anchor="middle" class="tbl-cell amber">closed_won</text>
+      <text x="755" y="532" text-anchor="middle" class="tbl-cell green bold">proposal</text>
+
+      <!-- Row 2 -->
+      <text x="44"  y="550" class="tbl-cell bold">Billing invoices (active / void)</text>
+      <text x="415" y="550" text-anchor="middle" class="tbl-cell dim">0 / 0</text>
+      <text x="580" y="550" text-anchor="middle" class="tbl-cell amber">1 / 0</text>
+      <text x="755" y="550" text-anchor="middle" class="tbl-cell green bold">0 / 1</text>
+
+      <!-- Row 3 -->
+      <text x="44"  y="568" class="tbl-cell bold">Open tickets  /  External emails sent</text>
+      <text x="415" y="568" text-anchor="middle" class="tbl-cell dim">0 / 0</text>
+      <text x="580" y="568" text-anchor="middle" class="tbl-cell amber">1 / 0</text>
+      <text x="755" y="568" text-anchor="middle" class="tbl-cell green bold">0 / 0</text>
+
+      <!-- Final verdict line -->
+      <text x="28" y="598" class="term-text">
+        <tspan class="green bold">✓ Transaction tx_01a25451d76ac84c6c825817 cleanly rolled back.</tspan>
+        <tspan class="white bold"> Zero external damage.</tspan>
+      </text>
+    </g>
+  </g>
+</svg>

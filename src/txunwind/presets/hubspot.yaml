@@ -1,0 +1,130 @@
+# Community starter preset for HubSpot-style CRM MCP tools.
+# Independent open-source template — not affiliated with or endorsed by HubSpot.
+version: "1"
+tools:
+  hubspot.get_contact:
+    tier: read_only
+    aliases:
+      - hubspot_get_contact
+      - mcp__hubspot__get_contact
+    description: Fetch a CRM contact record for inspection or pre-state capture.
+
+  hubspot.search_contacts:
+    tier: read_only
+    aliases:
+      - hubspot_search_contacts
+      - hubspot_list_contacts
+      - mcp__hubspot__search_contacts
+      - mcp__hubspot__list_contacts
+    description: Search or list CRM contacts.
+
+  hubspot.get_deal:
+    tier: read_only
+    aliases:
+      - hubspot_get_deal
+      - mcp__hubspot__get_deal
+    description: Fetch a CRM deal record for inspection or pre-state capture.
+
+  hubspot.search_deals:
+    tier: read_only
+    aliases:
+      - hubspot_search_deals
+      - hubspot_list_deals
+      - mcp__hubspot__search_deals
+      - mcp__hubspot__list_deals
+    description: Search or list CRM deals.
+
+  hubspot.create_contact:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - hubspot_create_contact
+      - mcp__hubspot__create_contact
+    description: Create a CRM contact (deleted on rollback).
+    compensate_with: hubspot.delete_contact
+    arg_mapping:
+      contact_id: "$.output.id"
+
+  # Assumes get_contact returns standard HubSpot CRM shape with nested properties.*.
+  hubspot.update_contact:
+    tier: reversible
+    aliases:
+      - hubspot_update_contact
+      - mcp__hubspot__update_contact
+    description: Update contact properties with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: hubspot.get_contact
+      arg_mapping:
+        contact_id: "$.input.contact_id"
+    compensate_with: hubspot.update_contact
+    arg_mapping:
+      contact_id: "$.input.contact_id"
+      email: "$.pre_state.properties.email"
+      firstname: "$.pre_state.properties.firstname"
+      lastname: "$.pre_state.properties.lastname"
+      lifecyclestage: "$.pre_state.properties.lifecyclestage"
+
+  hubspot.create_deal:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - hubspot_create_deal
+      - mcp__hubspot__create_deal
+    description: Create a CRM deal (deleted on rollback).
+    compensate_with: hubspot.delete_deal
+    arg_mapping:
+      deal_id: "$.output.id"
+
+  hubspot.update_deal:
+    tier: reversible
+    aliases:
+      - hubspot_update_deal
+      - mcp__hubspot__update_deal
+    description: Update deal stage and properties with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: hubspot.get_deal
+      arg_mapping:
+        deal_id: "$.input.deal_id"
+    compensate_with: hubspot.update_deal
+    arg_mapping:
+      deal_id: "$.input.deal_id"
+      dealstage: "$.pre_state.properties.dealstage"
+      amount: "$.pre_state.properties.amount"
+      pipeline: "$.pre_state.properties.pipeline"
+
+  hubspot.create_note:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - hubspot_create_note
+      - hubspot_add_note
+      - mcp__hubspot__create_note
+      - mcp__hubspot__add_note
+    description: Create a CRM engagement note (deleted on rollback).
+    compensate_with: hubspot.delete_note
+    arg_mapping:
+      note_id: "$.output.id"
+
+  hubspot.send_marketing_email:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - hubspot_send_marketing_email
+      - mcp__hubspot__send_marketing_email
+    description: Send a marketing email to a contact or list (deferred in Outbox until commit).
+
+  hubspot.delete_contact:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - hubspot_delete_contact
+      - mcp__hubspot__delete_contact
+    description: Permanently archive or delete a CRM contact (deferred in Outbox until commit).
+
+  hubspot.delete_deal:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - hubspot_delete_deal
+      - mcp__hubspot__delete_deal
+    description: Permanently archive or delete a CRM deal (deferred in Outbox until commit).

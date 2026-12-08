@@ -1,0 +1,124 @@
+# Community starter preset for Jira-style Issue Tracking MCP tools.
+# Independent open-source template — not affiliated with or endorsed by Atlassian.
+version: "1"
+tools:
+  jira.get_issue:
+    tier: read_only
+    aliases:
+      - jira_get_issue
+      - mcp__jira__get_issue
+    description: Fetch an issue by key or ID for inspection or pre-state capture.
+
+  jira.search_issues:
+    tier: read_only
+    aliases:
+      - jira_search_issues
+      - jira_search
+      - mcp__jira__search_issues
+      - mcp__jira__search
+    description: Search issues using JQL.
+
+  jira.get_transitions:
+    tier: read_only
+    aliases:
+      - jira_get_transitions
+      - mcp__jira__get_transitions
+    description: List available workflow transitions for an issue.
+
+  jira.create_issue:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - jira_create_issue
+      - mcp__jira__create_issue
+    description: Create an issue (deleted on rollback).
+    compensate_with: jira.delete_issue
+    arg_mapping:
+      issue_key: "$.output.key"
+
+  # Assumes get_issue returns standard Jira REST shape with nested fields.*.
+  jira.update_issue:
+    tier: reversible
+    aliases:
+      - jira_update_issue
+      - mcp__jira__update_issue
+    description: Update issue fields with automatic pre-state restoration on rollback.
+    pre_fetch:
+      tool: jira.get_issue
+      arg_mapping:
+        issue_key: "$.input.issue_key"
+    compensate_with: jira.update_issue
+    arg_mapping:
+      issue_key: "$.input.issue_key"
+      summary: "$.pre_state.fields.summary"
+      description: "$.pre_state.fields.description"
+      priority: "$.pre_state.fields.priority"
+
+  jira.transition_issue:
+    tier: compensatable
+    aliases:
+      - jira_transition_issue
+      - mcp__jira__transition_issue
+    description: Transition issue workflow status with pre-state capture to restore prior status.
+    pre_fetch:
+      tool: jira.get_issue
+      arg_mapping:
+        issue_key: "$.input.issue_key"
+    compensate_with: jira.transition_issue
+    arg_mapping:
+      issue_key: "$.input.issue_key"
+      status: "$.pre_state.fields.status.name"
+
+  jira.add_comment:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - jira_add_comment
+      - jira_create_comment
+      - mcp__jira__add_comment
+      - mcp__jira__create_comment
+    description: Add a comment to an issue (deleted on rollback).
+    compensate_with: jira.delete_comment
+    arg_mapping:
+      issue_key: "$.input.issue_key"
+      comment_id: "$.output.id"
+
+  jira.add_watcher:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - jira_add_watcher
+      - mcp__jira__add_watcher
+    description: Add a watcher to an issue (removed on rollback).
+    compensate_with: jira.remove_watcher
+    arg_mapping:
+      issue_key: "$.input.issue_key"
+      account_id: "$.input.account_id"
+
+  jira.remove_watcher:
+    tier: reversible
+    dedupe_within_tx: return_cached
+    aliases:
+      - jira_remove_watcher
+      - mcp__jira__remove_watcher
+    description: Remove a watcher from an issue (re-added on rollback).
+    compensate_with: jira.add_watcher
+    arg_mapping:
+      issue_key: "$.input.issue_key"
+      account_id: "$.input.account_id"
+
+  jira.delete_issue:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - jira_delete_issue
+      - mcp__jira__delete_issue
+    description: Permanently delete an issue (deferred in Outbox until transaction commit).
+
+  jira.notify_watchers:
+    tier: irreversible
+    execution_mode: defer_until_commit
+    aliases:
+      - jira_notify_watchers
+      - mcp__jira__notify_watchers
+    description: Send an external notification to issue watchers (deferred in Outbox until commit).

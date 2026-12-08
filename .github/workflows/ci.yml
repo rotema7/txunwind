@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --dev --python ${{ matrix.python-version }}
+
+      - name: Check formatting (ruff format)
+        run: uv run --python ${{ matrix.python-version }} ruff format --check src tests
+
+      - name: Lint (ruff check)
+        run: uv run --python ${{ matrix.python-version }} ruff check src tests
+
+      - name: Type check (mypy)
+        run: uv run --python ${{ matrix.python-version }} mypy src tests
+
+      - name: Run test suite (pytest)
+        run: uv run --python ${{ matrix.python-version }} pytest -v
+
+  build:
+    name: Build & verify wheel
+    runs-on: ubuntu-latest
+    needs: [check]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Verify wheel contents and CLI smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel=$(ls dist/*.whl)
+          python3 - "$wheel" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              names = set(zf.namelist())
+          assert "txunwind/py.typed" in names, "Missing py.typed in wheel"
+          presets = [n for n in names if n.startswith("txunwind/presets/") and n.endswith(".yaml")]
+          assert len(presets) >= 8, f"Expected at least 8 presets in wheel, found {presets}"
+          assert any(n.endswith("LICENSE") for n in names), "Missing LICENSE in wheel"
+          assert any(n.endswith("NOTICE") for n in names), "Missing NOTICE in wheel"
+          print(f"Verified wheel {sys.argv[1]}: {len(names)} files, {len(presets)} YAML presets")
+          PY
+          uv venv --python 3.12 /tmp/verify-venv
+          uv pip install --python /tmp/verify-venv/bin/python "$wheel"
+          /tmp/verify-venv/bin/txunwind --help > /dev/null
+          /tmp/verify-venv/bin/txunwind presets > /dev/null
+          /tmp/verify-venv/bin/txunwind demo --fast --db /tmp/verify-demo.db --state-file /tmp/verify-state.json > /dev/null

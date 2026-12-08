@@ -48,7 +48,7 @@ from txunwind.models import (
 )
 from txunwind.sdk import ActiveTransaction, Saga, TransactionHandle, saga_tool
 from txunwind.sdk.decorators import get_active_transaction
-from txunwind.store import SQLiteWALStore, WALStore
+from txunwind.store import PostgresWALStore, SQLiteWALStore, WALStore
 
 __version__ = "0.1.0"
 
@@ -68,6 +68,7 @@ __all__ = [
     "ManifestError",
     "OutboxItem",
     "OutboxStatus",
+    "PostgresWALStore",
     "PreFetchError",
     "PreFetchSpec",
     "RedactionPolicy",

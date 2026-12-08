@@ -4,19 +4,37 @@ version: "1"
 tools:
   gmail.list_messages:
     tier: read_only
+    aliases:
+      - gmail_list_messages
+      - gmail_search_emails
+      - mcp__gmail__list_messages
+      - mcp__gmail__search_emails
     description: Search or list mailbox messages.
 
   gmail.get_message:
     tier: read_only
+    aliases:
+      - gmail_get_message
+      - gmail_read_email
+      - mcp__gmail__get_message
+      - mcp__gmail__read_email
     description: Fetch a message by ID.
 
   gmail.get_draft:
     tier: read_only
+    aliases:
+      - gmail_get_draft
+      - mcp__gmail__get_draft
     description: Fetch a draft by ID.
 
   gmail.create_draft:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - gmail_create_draft
+      - gmail_draft_email
+      - mcp__gmail__create_draft
+      - mcp__gmail__draft_email
     description: Create an email draft (deleted on rollback).
     compensate_with: gmail.delete_draft
     arg_mapping:
@@ -24,6 +42,9 @@ tools:
 
   gmail.update_draft:
     tier: reversible
+    aliases:
+      - gmail_update_draft
+      - mcp__gmail__update_draft
     description: Update an email draft with automatic pre-state restoration on rollback.
     pre_fetch:
       tool: gmail.get_draft
@@ -39,6 +60,9 @@ tools:
   gmail.add_label:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - gmail_add_label
+      - mcp__gmail__add_label
     description: Apply a label to a message (removed on rollback).
     compensate_with: gmail.remove_label
     arg_mapping:
@@ -48,6 +72,9 @@ tools:
   gmail.remove_label:
     tier: reversible
     dedupe_within_tx: return_cached
+    aliases:
+      - gmail_remove_label
+      - mcp__gmail__remove_label
     description: Remove a label from a message (re-applied on rollback).
     compensate_with: gmail.add_label
     arg_mapping:
@@ -57,9 +84,17 @@ tools:
   gmail.send_email:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - gmail_send_email
+      - gmail_send_message
+      - mcp__gmail__send_email
+      - mcp__gmail__send_message
     description: Send an outbound email (deferred in Outbox until commit).
 
   gmail.send_draft:
     tier: irreversible
     execution_mode: defer_until_commit
+    aliases:
+      - gmail_send_draft
+      - mcp__gmail__send_draft
     description: Send an existing draft (deferred in Outbox until commit).

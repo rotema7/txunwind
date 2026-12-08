@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import secrets
 import time
@@ -10,6 +11,100 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_GLOB_META_CHARS: frozenset[str] = frozenset("*?[")
+
+
+def is_glob_pattern(pattern: str) -> bool:
+    """Return True if pattern contains fnmatch wildcard metacharacters."""
+    return any(ch in _GLOB_META_CHARS for ch in pattern)
+
+
+def validate_tool_pattern(pattern: str, *, context: str = "tool pattern") -> str:
+    """Validate a tool name, alias, or glob pattern for manifest safety."""
+    if not pattern:
+        raise ValueError(f"{context} must be a non-empty string.")
+    if any(ch.isspace() for ch in pattern):
+        raise ValueError(f"{context} {pattern!r} must not contain whitespace.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in pattern):
+        raise ValueError(f"{context} {pattern!r} must not contain control characters.")
+
+    i = 0
+    length = len(pattern)
+    while i < length:
+        ch = pattern[i]
+        if ch == "[":
+            j = i + 1
+            if j < length and pattern[j] == "!":
+                j += 1
+            if j >= length:
+                raise ValueError(f"Unclosed character class '[' in {context} {pattern!r}.")
+            if pattern[j] == "]":
+                raise ValueError(f"Empty character class in {context} {pattern!r}.")
+            close = pattern.find("]", j)
+            if close == -1:
+                raise ValueError(f"Unclosed character class '[' in {context} {pattern!r}.")
+            chars = pattern[j:close]
+            k = 0
+            while k < len(chars):
+                if k + 2 < len(chars) and chars[k + 1] == "-":
+                    if ord(chars[k]) > ord(chars[k + 2]):
+                        raise ValueError(
+                            f"Invalid character range '{chars[k]}-{chars[k + 2]}' "
+                            f"in {context} {pattern!r}."
+                        )
+                    k += 3
+                else:
+                    k += 1
+            i = close + 1
+        elif ch == "]":
+            raise ValueError(f"Unmatched ']' in {context} {pattern!r}.")
+        else:
+            i += 1
+    return pattern
+
+
+def _glob_specificity_rank(
+    pattern: str,
+    *,
+    is_key: bool,
+    canonical_tool_name: str,
+) -> tuple[int, int, int, int, str, str]:
+    """Compute a deterministic sort key (lower is more specific) for a glob pattern."""
+    literal_count = 0
+    star_count = 0
+    question_count = 0
+    i = 0
+    length = len(pattern)
+    while i < length:
+        ch = pattern[i]
+        if ch == "*":
+            star_count += 1
+            i += 1
+        elif ch == "?":
+            question_count += 1
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < length and pattern[j] == "!":
+                j += 1
+            close = pattern.find("]", j)
+            if close == -1:
+                literal_count += 1
+                i += 1
+            else:
+                i = close + 1
+        else:
+            literal_count += 1
+            i += 1
+    return (
+        -literal_count,
+        star_count,
+        question_count,
+        0 if is_key else 1,
+        pattern,
+        canonical_tool_name,
+    )
 
 
 def utc_now() -> datetime:
@@ -223,6 +318,16 @@ class PreFetchSpec(BaseModel):
     arg_mapping: dict[str, Any] = Field(default_factory=dict)
     on_failure: Literal["abort", "continue"] = "abort"
 
+    @field_validator("tool")
+    @classmethod
+    def _validate_tool(cls, value: str) -> str:
+        validate_tool_pattern(value, context="pre_fetch.tool")
+        if is_glob_pattern(value):
+            raise ValueError(
+                f"pre_fetch.tool {value!r} must be a concrete tool name, not a glob pattern."
+            )
+        return value
+
 
 class RetryPolicy(BaseModel):
     """Exponential backoff configuration for compensating actions."""
@@ -357,6 +462,7 @@ class ToolPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tier: ReversibilityTier
+    aliases: list[str] = Field(default_factory=list)
     execution_mode: ExecutionMode | None = None
     pre_fetch: PreFetchSpec | None = None
     compensate_with: str | None = None
@@ -364,6 +470,29 @@ class ToolPolicy(BaseModel):
     dedupe_within_tx: DedupePolicy = DedupePolicy.NONE
     synthetic_receipt_template: dict[str, Any] | None = None
     description: str | None = None
+
+    @field_validator("aliases")
+    @classmethod
+    def _validate_aliases(cls, aliases: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for idx, alias in enumerate(aliases):
+            validate_tool_pattern(alias, context=f"aliases[{idx}]")
+            if alias in seen:
+                raise ValueError(f"Duplicate alias {alias!r} in ToolPolicy.aliases.")
+            seen.add(alias)
+        return aliases
+
+    @field_validator("compensate_with")
+    @classmethod
+    def _validate_compensate_with(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        validate_tool_pattern(value, context="compensate_with")
+        if is_glob_pattern(value):
+            raise ValueError(
+                f"compensate_with {value!r} must be a concrete tool name, not a glob pattern."
+            )
+        return value
 
     @model_validator(mode="after")
     def _validate_policy(self) -> ToolPolicy:
@@ -411,9 +540,98 @@ class SagaManifest(BaseModel):
             return str(value)
         return value
 
+    @model_validator(mode="after")
+    def _validate_tools_and_aliases(self) -> SagaManifest:
+        exact_alias_owners: dict[str, str] = {}
+        glob_pattern_owners: dict[str, str] = {}
+
+        for tool_name, policy in self.tools.items():
+            validate_tool_pattern(tool_name, context=f"tools key {tool_name!r}")
+            if is_glob_pattern(tool_name):
+                prior = glob_pattern_owners.get(tool_name)
+                if prior is not None and prior != tool_name:
+                    raise ValueError(
+                        f"Duplicate glob pattern {tool_name!r} declared by both "
+                        f"'{prior}' and '{tool_name}'."
+                    )
+                glob_pattern_owners[tool_name] = tool_name
+
+            for alias in policy.aliases:
+                if alias == tool_name:
+                    continue
+                if is_glob_pattern(alias):
+                    prior = glob_pattern_owners.get(alias)
+                    if prior is not None and prior != tool_name:
+                        raise ValueError(
+                            f"Duplicate glob pattern {alias!r} declared by both "
+                            f"'{prior}' and '{tool_name}'."
+                        )
+                    glob_pattern_owners[alias] = tool_name
+                else:
+                    prior = exact_alias_owners.get(alias)
+                    if prior is not None and prior != tool_name:
+                        raise ValueError(
+                            f"Duplicate alias {alias!r} declared by both "
+                            f"'{prior}' and '{tool_name}'."
+                        )
+                    exact_alias_owners[alias] = tool_name
+        return self
+
     def resolve_tool(self, tool_name: str) -> ToolPolicy | None:
-        """Look up a tool policy by exact name."""
-        return self.tools.get(tool_name)
+        """Look up a tool policy by exact key, exact alias, or most-specific glob pattern.
+
+        Precedence:
+            1. Exact key match in ``self.tools``
+            2. Exact (non-glob) alias match across ``self.tools``
+            3. Most-specific matching glob pattern in ``self.tools`` keys or ``aliases``
+               (ranked by longest literal non-wildcard character count with deterministic
+               tie-breaking).
+        """
+        if not tool_name:
+            return None
+
+        # 1. Exact key match.
+        direct = self.tools.get(tool_name)
+        if direct is not None:
+            return direct
+
+        # 2. Exact alias match (deterministic tie-break if self.tools was mutated post-validation).
+        exact_alias_match: tuple[str, ToolPolicy] | None = None
+        for canonical_name, policy in self.tools.items():
+            for alias in policy.aliases:
+                if not is_glob_pattern(alias) and alias == tool_name:
+                    if exact_alias_match is None or canonical_name < exact_alias_match[0]:
+                        exact_alias_match = (canonical_name, policy)
+                    break
+        if exact_alias_match is not None:
+            return exact_alias_match[1]
+
+        # 3. Most-specific glob match across tool keys and aliases.
+        best_rank: tuple[int, int, int, int, str, str] | None = None
+        best_policy: ToolPolicy | None = None
+        for canonical_name, policy in self.tools.items():
+            if is_glob_pattern(canonical_name) and fnmatch.fnmatchcase(tool_name, canonical_name):
+                rank = _glob_specificity_rank(
+                    canonical_name,
+                    is_key=True,
+                    canonical_tool_name=canonical_name,
+                )
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    best_policy = policy
+
+            for alias in policy.aliases:
+                if is_glob_pattern(alias) and fnmatch.fnmatchcase(tool_name, alias):
+                    rank = _glob_specificity_rank(
+                        alias,
+                        is_key=False,
+                        canonical_tool_name=canonical_name,
+                    )
+                    if best_rank is None or rank < best_rank:
+                        best_rank = rank
+                        best_policy = policy
+
+        return best_policy
 
 
 class ToolCallResult(BaseModel):
