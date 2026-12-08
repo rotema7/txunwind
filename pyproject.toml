@@ -59,9 +59,9 @@ postgres = [
 txunwind = "txunwind.cli.app:main"
 
 [project.urls]
-Homepage = "https://github.com/txunwind/txunwind"
-Repository = "https://github.com/txunwind/txunwind"
-Issues = "https://github.com/txunwind/txunwind/issues"
+Homepage = "https://txunwind.dev"
+Repository = "https://github.com/rotema7/txunwind"
+Issues = "https://github.com/rotema7/txunwind/issues"
 
 [dependency-groups]
 dev = [

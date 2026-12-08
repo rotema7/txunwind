@@ -1045,7 +1045,7 @@ def init(
     )
     content = (
         "# txunwind declarative Saga manifest\n"
-        "# Docs: https://github.com/txunwind/txunwind\n"
+        "# Docs: https://txunwind.dev\n"
         'version: "1"\n'
         f"{extends_block}"
         "unclassified_policy: deny\n"

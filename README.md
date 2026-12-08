@@ -2,6 +2,7 @@
 
 **Transactions, dry-run staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers.**
 
+[![Website](https://img.shields.io/badge/Website-txunwind.dev-0284c7.svg)](https://txunwind.dev)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Storage](https://img.shields.io/badge/WAL-SQLite%20%26%20PostgreSQL-003B57.svg)](src/txunwind/store/base.py)
@@ -111,29 +112,30 @@ The proxy intercepts `tools/call`, injects deterministic `tx_id` + `idempotency_
 ### Option B: Thin Python SDK
 
 ```python
-from txunwind import Saga, saga_tool
+import txunwind
 
-def delete_issue(issue_id: str) -> dict[str, str]:
-    return {"deleted": issue_id}
+def delete_issue(id: str) -> dict[str, str]:
+    return {"deleted": id}
 
-@saga_tool(tier="reversible", compensate_with=delete_issue, arg_mapping={"issue_id": "$.output.id"})
+@txunwind.undo(delete_issue)  # auto-maps id <- output["id"]
 def create_issue(title: str) -> dict[str, str]:
     return {"id": "ISS-1", "title": title}
 
-@saga_tool(tier="irreversible")
+@txunwind.defer  # irreversible — staged in Outbox until commit
 def send_email(to: str, subject: str) -> dict[str, str]:
     return {"sent_to": to, "subject": subject}
 
-with Saga() as saga:
-    with saga.transaction(label="onboard-customer") as tx:
-        create_issue(title="Provision tenant")
-        send_email(to="cfo@acme.test", subject="Welcome!")  # Staged in Outbox — not sent yet
-        # Any uncaught exception discards the Outbox and executes delete_issue() automatically.
+with txunwind.transaction(label="onboard-customer"):
+    create_issue(title="Provision tenant")
+    send_email(to="cfo@acme.test", subject="Welcome!")  # Staged in Outbox — not sent yet
+    # Any uncaught exception discards the Outbox and executes delete_issue(id="ISS-1") automatically.
 ```
 
-Supports both synchronous (`with saga.transaction():`) and asynchronous (`async with saga.atransaction():`) workflows, plus `dry_run=True` to pause in `awaiting_approval` until reviewed and committed inside the open `Saga` context:
+Supports both synchronous (`with txunwind.transaction():`) and asynchronous (`async with txunwind.atransaction():`) workflows, pluggable stores (`store="postgresql://..."` or `TXUNWIND_STORE`), `@txunwind.read_only`, and full `@saga_tool` / `Saga` control — including `dry_run=True` to pause in `awaiting_approval` until reviewed and committed:
 
 ```python
+from txunwind import Saga
+
 with Saga() as saga:
     with saga.transaction(label="onboard-customer", dry_run=True) as tx:
         create_issue(title="Provision tenant")
