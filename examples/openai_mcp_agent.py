@@ -5,16 +5,19 @@ mutations are recorded in the WAL, irreversible actions (emails, messages, payou
 staged in the Outbox, and the *script* - not the model - decides whether to commit or
 roll back at the end.
 
-1. Start the proxy in front of any Streamable-HTTP MCP server (binds to 127.0.0.1 only):
+1. Start the official filesystem MCP server (Node.js 24+), then the proxy.
+   The filesystem server listens on 127.0.0.1:3001 unless PORT is set.
+   txunwind's HTTP proxy binds to 127.0.0.1 only:
 
-       uvx txunwind proxy --config /abs/path/to/txunwind.yaml --dry-run \\
-           --transport http --upstream-url http://127.0.0.1:9000/mcp --port 8765
+       npx -y @modelcontextprotocol/server-filesystem --transport streamable-http /absolute/path/you/allow
+       uvx txunwind proxy --config examples/filesystem_mcp.yaml --dry-run \\
+           --transport http --upstream-url http://127.0.0.1:3001/mcp --port 8765
 
 2. Install the client deps and run (OpenAI):
 
        pip install openai httpx
        export OPENAI_API_KEY=sk-...
-       python examples/openai_mcp_agent.py "Close the Acme deal and email the CFO"
+       python examples/openai_mcp_agent.py "List the allowed directory and do not modify files."
 
    ...or any OpenAI-compatible endpoint such as OpenRouter:
 
@@ -178,4 +181,4 @@ def run(task: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run(" ".join(sys.argv[1:]) or "Close deal_acme_42 as won and onboard the customer."))
+    sys.exit(run(" ".join(sys.argv[1:]) or "List the allowed directory and do not modify files."))

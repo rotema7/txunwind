@@ -1137,8 +1137,8 @@ def proxy(
 
     Examples:
       txunwind proxy --demo -- python -m txunwind.demo.mock_mcp_server
-      txunwind proxy --config txunwind.yaml -- python -m my_mcp_server
-      txunwind proxy --config txunwind.yaml --transport http --upstream-url http://127.0.0.1:9000/mcp
+      txunwind proxy --config examples/filesystem_mcp.yaml -- npx -y @modelcontextprotocol/server-filesystem /absolute/path
+      txunwind proxy --config examples/filesystem_mcp.yaml --transport http --upstream-url http://127.0.0.1:3001/mcp
     """
     manifest, manifest_source = _load_cli_manifest(config, demo=demo_mode)
     if manifest_source is None:

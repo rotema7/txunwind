@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 from typer.testing import CliRunner
 
 from txunwind.cli.app import app
 from txunwind.manifest import load_manifest, load_manifest_from_yaml
-from txunwind.models import DedupePolicy, ExecutionMode, ReversibilityTier
+from txunwind.models import (
+    DedupePolicy,
+    ExecutionMode,
+    ReversibilityTier,
+    UnclassifiedToolPolicy,
+)
 from txunwind.presets import list_presets, read_preset_text
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 runner = CliRunner()
 
@@ -276,3 +278,40 @@ def test_cli_validate_command(tmp_path: Path) -> None:
     res_missing = runner.invoke(app, ["validate", str(tmp_path / "missing.yaml")])
     assert res_missing.exit_code == 1
     assert "Traceback" not in res_missing.output
+
+
+def test_filesystem_example_manifest_matches_server_readme_tools() -> None:
+    """The quickstart manifest classifies the filesystem server's documented tools."""
+    path = Path(__file__).resolve().parents[1] / "examples" / "filesystem_mcp.yaml"
+    manifest = load_manifest(path)
+    assert manifest.unclassified_policy == UnclassifiedToolPolicy.DENY
+
+    read_tools = (
+        "read_text_file",
+        "read_media_file",
+        "read_multiple_files",
+        "list_directory",
+        "list_directory_with_sizes",
+        "directory_tree",
+        "search_files",
+        "get_file_info",
+        "list_allowed_directories",
+    )
+    for name in read_tools:
+        assert manifest.tools[name].tier == ReversibilityTier.READ_ONLY
+
+    assert manifest.tools["read_text_file"].aliases == ["read_file"]
+
+    write = manifest.tools["write_file"]
+    assert write.tier == ReversibilityTier.REVERSIBLE
+    assert write.pre_fetch is not None
+    assert write.pre_fetch.tool == "read_text_file"
+    assert write.compensate_with == "write_file"
+    assert write.arg_mapping["content"] == "$.pre_state.text"
+    assert write.arg_mapping["path"] == "$.input.path"
+
+    deferred = ("edit_file", "append_file", "create_directory", "move_file", "copy_file")
+    for name in deferred:
+        policy = manifest.tools[name]
+        assert policy.tier == ReversibilityTier.IRREVERSIBLE
+        assert policy.execution_mode == ExecutionMode.DEFER_UNTIL_COMMIT
