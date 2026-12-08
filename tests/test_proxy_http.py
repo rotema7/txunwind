@@ -14,6 +14,7 @@ from starlette.routing import Route
 from txunwind.demo.mock_mcp_server import handle_mock_mcp_request
 from txunwind.demo.mock_services import MockWorkspace, get_demo_manifest
 from txunwind.proxy.http import HttpUpstreamClient, create_http_proxy_app
+from txunwind.proxy.protocol import extract_mcp_tool_output
 from txunwind.store.sqlite import SQLiteWALStore
 
 if TYPE_CHECKING:
@@ -123,3 +124,13 @@ async def test_http_proxy_json_and_sse_full_lifecycle(use_sse: bool) -> None:
                 assert len(workspace.sent_emails) == 0
     finally:
         await upstream_client.close()
+
+
+def test_extract_mcp_tool_output_unwraps_json_error_field() -> None:
+    with pytest.raises(RuntimeError, match=r"^503 upstream down$"):
+        extract_mcp_tool_output(
+            {
+                "isError": True,
+                "content": [{"type": "text", "text": '{"error": "503 upstream down"}'}],
+            }
+        )

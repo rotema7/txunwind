@@ -325,6 +325,17 @@ def run_http_proxy(
 
     upstream = HttpUpstreamClient(upstream_url)
     with SQLiteWALStore(db_path) as store:
+        recovered = store.mark_inflight_steps_unknown()
+        if recovered:
+            sys.stderr.write(
+                f"[txunwind] Crash recovery: marked {len(recovered)} interrupted in-flight "
+                "step(s) as 'unknown'.\n"
+            )
+        sys.stderr.write(
+            f"[txunwind] HTTP MCP proxy listening on http://{host}:{port}/mcp "
+            f"-> {upstream_url} (WAL: {store.db_path})\n"
+        )
+        sys.stderr.flush()
         app = create_http_proxy_app(
             store=store,
             manifest=manifest,

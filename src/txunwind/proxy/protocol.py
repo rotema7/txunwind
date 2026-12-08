@@ -68,7 +68,15 @@ def extract_mcp_tool_output(result: dict[str, Any]) -> dict[str, Any]:
     combined_text = "\n".join(text_parts).strip()
 
     if is_error:
-        raise RuntimeError(combined_text or "Upstream MCP tool returned isError=true")
+        error_message = combined_text
+        if combined_text:
+            try:
+                parsed_err = json.loads(combined_text)
+            except json.JSONDecodeError:
+                parsed_err = None
+            if isinstance(parsed_err, dict) and isinstance(parsed_err.get("error"), str):
+                error_message = parsed_err["error"]
+        raise RuntimeError(error_message or "Upstream MCP tool returned isError=true")
 
     structured = result.get("structuredContent")
     if isinstance(structured, dict):

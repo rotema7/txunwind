@@ -211,7 +211,7 @@ Ship with `txunwind` out of the box (composable via `extends: [preset:<name>]` o
 | `txunwind commit <tx_id>` | Flush staged Outbox actions and finalize a transaction |
 | `txunwind rollback <tx_id>` | Discard Outbox and execute LIFO compensating actions for any transaction |
 | `txunwind status [<tx_id>]` | Inspect WAL steps, Outbox, and DLQ (or list recent transactions) |
-| `txunwind dlq` | Inspect failed compensations queued in the Dead Letter Queue |
+| `txunwind dlq [--retry <dlq_id>]` | Inspect or replay failed compensations queued in the Dead Letter Queue |
 
 ---
 

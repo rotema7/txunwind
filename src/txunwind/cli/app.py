@@ -352,6 +352,36 @@ def dlq(
         str | None,
         typer.Option("--tx", help="Filter DLQ items to a specific transaction ID."),
     ] = None,
+    retry_id: Annotated[
+        str | None,
+        typer.Option(
+            "--retry", help="Replay a specific DLQ item by ID against the upstream server."
+        ),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config", "-c", help="Path to txunwind.yaml / saga.yaml (used with --retry)."
+        ),
+    ] = None,
+    upstream_cmd: Annotated[
+        str | None,
+        typer.Option(
+            "--upstream-cmd", help="Upstream stdio MCP server command (used with --retry)."
+        ),
+    ] = None,
+    upstream_url: Annotated[
+        str | None,
+        typer.Option("--upstream-url", help="Upstream HTTP MCP server URL (used with --retry)."),
+    ] = None,
+    demo_mode: Annotated[
+        bool,
+        typer.Option("--demo", help="Replay DLQ item against local simulated demo services."),
+    ] = False,
+    demo_state: Annotated[
+        Path,
+        typer.Option("--state-file", help="Path to simulated demo state JSON."),
+    ] = Path(DEFAULT_DEMO_STATE),
     all_items: Annotated[
         bool,
         typer.Option("--all", help="Include resolved/ignored DLQ items, not just open ones."),
@@ -365,7 +395,46 @@ def dlq(
         typer.Option("--json", help="Emit machine-readable JSON output."),
     ] = False,
 ) -> None:
-    """Inspect Dead Letter Queue entries from partial rollbacks."""
+    """Inspect or replay Dead Letter Queue entries from partial rollbacks."""
+    if retry_id is not None:
+        manifest = _load_cli_manifest(config, demo=demo_mode)
+
+        async def _run_retry() -> None:
+            executor, resource = _build_cli_executor(
+                demo=demo_mode,
+                demo_state=demo_state,
+                upstream_cmd=upstream_cmd,
+                upstream_url=upstream_url,
+            )
+            try:
+                if resource is not None:
+                    await resource.start()
+                with SQLiteWALStore(db) as store:
+                    engine = SagaEngine(store, manifest, executor)
+                    updated = await engine.rollback_engine.retry_dlq_item(retry_id)
+                    if as_json:
+                        typer.echo(updated.model_dump_json(indent=2))
+                    else:
+                        render_dlq_table(console, [updated])
+                        if updated.status == DLQStatus.RESOLVED:
+                            console.print(
+                                f"[bold green]✓ DLQ item {updated.dlq_id} resolved.[/bold green]"
+                            )
+                        else:
+                            console.print(
+                                f"[bold red]✗ DLQ retry failed:[/bold red] {updated.last_error}"
+                            )
+            finally:
+                if resource is not None:
+                    await resource.close()
+
+        try:
+            asyncio.run(_run_retry())
+        except (TxUnwindError, KeyError, RuntimeError) as exc:
+            console.print(f"[bold red]DLQ retry error:[/bold red] {exc}")
+            raise typer.Exit(code=1) from exc
+        return
+
     with SQLiteWALStore(db) as store:
         items = store.list_dlq_items(
             tx_id=tx_id,

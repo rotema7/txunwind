@@ -249,6 +249,12 @@ async def run_stdio_proxy(
 
     upstream = StdioUpstreamClient(upstream_cmd)
     with SQLiteWALStore(db_path) as store:
+        recovered = store.mark_inflight_steps_unknown()
+        if recovered:
+            sys.stderr.write(
+                f"[txunwind] Crash recovery: marked {len(recovered)} interrupted in-flight "
+                "step(s) as 'unknown'.\n"
+            )
         await run_stdio_proxy_streams(
             reader=reader,
             writer=writer,
