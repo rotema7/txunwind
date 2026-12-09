@@ -1,0 +1,81 @@
+# Example manifest for the official filesystem MCP server:
+# https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem
+# Package: @modelcontextprotocol/server-filesystem
+#
+# Tool names below were taken from that server's README on 2026-12-08.
+# This file is an example, not a built-in preset, and it was not executed
+# against a live Node process in CI.
+#
+# Reads run immediately. write_file on an existing file is reversible:
+# txunwind calls read_text_file first, and a plain-text tool result is stored
+# as pre_state.text (see extract_mcp_tool_output). Rollback writes that text
+# back. If the file does not exist yet, the pre-read fails and the write is
+# aborted. This manifest does not delete new files.
+#
+# The server README does not list a delete tool, so edits, appends, moves,
+# copies, and mkdir are held until commit instead of claiming an inverse.
+version: "1"
+unclassified_policy: deny
+
+tools:
+  read_text_file:
+    tier: read_only
+    aliases:
+      - read_file
+    description: Read a UTF-8 file. read_file is the deprecated alias from the server README.
+
+  read_media_file:
+    tier: read_only
+
+  read_multiple_files:
+    tier: read_only
+
+  list_directory:
+    tier: read_only
+
+  list_directory_with_sizes:
+    tier: read_only
+
+  directory_tree:
+    tier: read_only
+
+  search_files:
+    tier: read_only
+
+  get_file_info:
+    tier: read_only
+
+  list_allowed_directories:
+    tier: read_only
+
+  write_file:
+    tier: reversible
+    description: Overwrite an existing file and restore its previous text on rollback.
+    pre_fetch:
+      tool: read_text_file
+      arg_mapping:
+        path: "$.input.path"
+    compensate_with: write_file
+    arg_mapping:
+      path: "$.input.path"
+      content: "$.pre_state.text"
+
+  edit_file:
+    tier: irreversible
+    execution_mode: defer_until_commit
+
+  append_file:
+    tier: irreversible
+    execution_mode: defer_until_commit
+
+  create_directory:
+    tier: irreversible
+    execution_mode: defer_until_commit
+
+  move_file:
+    tier: irreversible
+    execution_mode: defer_until_commit
+
+  copy_file:
+    tier: irreversible
+    execution_mode: defer_until_commit

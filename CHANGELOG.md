@@ -4,9 +4,23 @@ All notable changes to `txunwind` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Replaced `LICENSE` with the canonical Apache-2.0 text. The only edit is the appendix copyright line, `Copyright 2026 txunwind contributors`, matching `NOTICE`.
+- Rewrote the README for the alpha: demo command, filesystem MCP quickstart, and a comparison limited to what other projects' READMEs say.
+- 0.1.0 is described as an alpha release, matching the `Development Status :: 3 - Alpha` classifier.
+
+### Added
+
+- `examples/filesystem_mcp.yaml` for `@modelcontextprotocol/server-filesystem`.
+- `docs/assets/demo.cast`, `docs/assets/demo.gif`, and a draft `docs/assets/social-preview.png`.
+- `.github/good-first-issues.md` and `docs/releases/v0.1.0.md`.
+
 ## [0.1.0] - 2026-12-08
 
-Initial public release of `txunwind` — transactions, dry-run Outbox staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers.
+Initial alpha release of `txunwind` (0.1.0, PyPI classifier `Development Status :: 3 - Alpha`): transactions, dry-run Outbox staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers.
 
 ### Added
 

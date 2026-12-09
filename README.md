@@ -1,115 +1,37 @@
 # txunwind
 
-**Transactions, dry-run staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers.**
-
-[![Website](https://img.shields.io/badge/Website-txunwind.dev-0284c7.svg)](https://txunwind.dev)
+[![CI](https://github.com/rotema7/txunwind/actions/workflows/ci.yml/badge.svg)](https://github.com/rotema7/txunwind/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/txunwind)](https://pypi.org/project/txunwind/)
+[![Python](https://img.shields.io/pypi/pyversions/txunwind)](https://pypi.org/project/txunwind/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
-[![Storage](https://img.shields.io/badge/WAL-SQLite%20%26%20PostgreSQL-003B57.svg)](src/txunwind/store/base.py)
-[![Protocol](https://img.shields.io/badge/MCP-stdio%20%26%20HTTP%2FSSE-brightgreen.svg)](src/txunwind/proxy/protocol.py)
 
-`txunwind` drops between your AI agent and external tools — as a **transparent MCP Proxy** or a **thin Python SDK** — to stage irreversible side effects in a transactional Outbox and automatically unwind prior mutations in LIFO order when a step fails. Zero framework lock-in.
+txunwind is for people running AI agents that call tools with side effects. It is an MCP proxy, and a set of Python decorators, that record those calls and roll the reversible ones back when a later step fails.
 
-![txunwind demo](assets/demo.svg)
-
----
-
-## 30-Second Zero-API-Key Demo
-
-Run the interactive 5-step multi-service demo locally with **no API keys** — watch it mutate a CRM deal (`pre_fetch`), create an invoice, open a ticket, **defer an irreversible customer email to the Outbox**, fail on a hallucinated payment account, discard the email (`0 sent`), and automatically unwind steps `3 → 2 → 1`:
+0.1.0 is an alpha on [PyPI](https://pypi.org/project/txunwind/). Project site: [txunwind.dev](https://txunwind.dev).
 
 ```bash
 uvx txunwind demo
-# or from a local checkout: uv run txunwind demo
 ```
 
-Want to preview **Dry-Run Staging + Human Approval** instead?
+That command needs no API keys. It runs a local fake CRM, invoice, ticket, and email flow, fails on a bad payment account, leaves the email unsent, and unwinds the earlier steps. From a checkout: `uv run txunwind demo`.
+
+To pause for review instead of rolling back automatically:
 
 ```bash
 uvx txunwind demo --dry-run
-uvx txunwind diff --latest --db .txunwind/demo.db   # inspect pre/post state & staged email
-uvx txunwind commit --latest --demo                 # approve & flush Outbox (or: rollback --latest --demo)
+uvx txunwind diff --latest --db .txunwind/demo.db
+uvx txunwind commit --latest --demo
 ```
 
----
+`rollback --latest --demo` discards the run instead of committing it.
 
-### The Problem
+![txunwind demo: a failed payment rolls back the earlier CRM, invoice, and ticket steps, and the email is never sent](docs/assets/demo.gif)
 
-In classical distributed systems, we have ACID transactions, idempotency keys, and Saga orchestration. In AI agent systems, an agent can update a CRM deal, generate an invoice, create an onboarding ticket, send a customer email — and then hallucinate or hit a 500 error on step 5.
+The same run is recorded at [docs/assets/demo.cast](docs/assets/demo.cast). A static sketch is still in [assets/demo.svg](assets/demo.svg). Asset notes: [docs/assets/README.md](docs/assets/README.md).
 
-Without a transaction layer, your external APIs are left half-mutated and the customer email is already in their inbox. **`txunwind`** works seamlessly with Claude Desktop, Cursor, LangGraph, OpenAI/OpenRouter tool loops, CrewAI, or plain Python.
+## One-minute quickstart
 
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    Agent["AI Agent / MCP Client"] --> Entry["txunwind Proxy (stdio / HTTP)<br/>or Python SDK"]
-    Entry --> Guard["Guardrails & Redaction<br/>(Limits, Idempotency, Secret Masking)"]
-    Guard --> Router{"4-Tier Classifier<br/>(txunwind.yaml)"}
-
-    Router -->|"read_only"| Direct["Pass Through"]
-    Router -->|"reversible / compensatable"| PreFetch["Optional pre_fetch<br/>(Capture Pre-State)"]
-    PreFetch --> WAL[("WAL Store<br/>(SQLite / PostgreSQL)")]
-    WAL --> Upstream["Upstream MCP Server / APIs"]
-    Direct --> Upstream
-
-    Router -->|"irreversible"| Outbox[("Transactional Outbox<br/>(Deferred Until Commit)")]
-    Outbox -->|"Synthetic Receipt"| Agent
-
-    Outbox -->|"on tx.commit()"| Upstream
-    Outbox -->|"on tx.rollback()"| Discard["Discard (Zero Side Effects)"]
-
-    WAL -->|"on Failure / Manual Rollback"| LIFO["LIFO Rollback Engine<br/>(Retry + Exponential Backoff)"]
-    LIFO --> Upstream
-    LIFO -->|"Retries Exhausted"| DLQ[("Dead Letter Queue<br/>+ Structured JSON Alert")]
-```
-
----
-
-## 5-Line Quickstarts
-
-### Option A: Transparent MCP Proxy (Zero Agent Code Changes)
-
-1. Generate and validate a manifest from the 8 built-in presets (or inspect presets first with `txunwind presets`):
-```bash
-uvx txunwind init --preset github,linear,stripe,slack,gmail,notion,jira,hubspot
-uvx txunwind validate txunwind.yaml
-```
-
-2. Wrap any upstream stdio MCP server (or point at an HTTP MCP server — or try locally with the built-in zero-API-key mock server):
-```bash
-# Try locally with zero API keys using the built-in demo manifest + mock MCP server
-uvx txunwind proxy --demo -- python -m txunwind.demo.mock_mcp_server
-
-# stdio proxy (drop-in for Claude Desktop / Cursor / MCP clients)
-uvx txunwind proxy --config txunwind.yaml -- python -m your_mcp_server
-
-# Streamable HTTP/SSE proxy (bound strictly to 127.0.0.1 by default)
-uvx txunwind proxy --config txunwind.yaml --transport http --upstream-url http://127.0.0.1:9000/mcp
-```
-
-Drop-in MCP client config example (use **absolute paths** for `--config` and `--db` because desktop MCP clients do not launch from your project directory — see full templates in [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json) and [`examples/cursor_mcp_config.json`](examples/cursor_mcp_config.json)):
-```json
-{
-  "mcpServers": {
-    "linear-safe": {
-      "command": "uvx",
-      "args": [
-        "txunwind", "proxy",
-        "--config", "/abs/path/to/txunwind.yaml",
-        "--db", "/abs/path/to/txunwind.db",
-        "--", "npx", "-y", "your-upstream-mcp-server"
-      ]
-    }
-  }
-}
-```
-
-The proxy intercepts `tools/call`, injects deterministic `tx_id` + `idempotency_key` metadata, enforces your manifest tiers, and exposes `tx_begin`, `tx_diff`, `tx_commit`, `tx_rollback`, and `tx_status` meta-tools directly to the agent by default (pass `--no-meta-tools` to disable).
-
-### Option B: Thin Python SDK
+### Python decorators
 
 ```python
 import txunwind
@@ -117,69 +39,144 @@ import txunwind
 def delete_issue(id: str) -> dict[str, str]:
     return {"deleted": id}
 
-@txunwind.undo(delete_issue)  # auto-maps id <- output["id"]
+@txunwind.undo(delete_issue)  # maps id from output["id"]
 def create_issue(title: str) -> dict[str, str]:
     return {"id": "ISS-1", "title": title}
 
-@txunwind.defer  # irreversible — staged in Outbox until commit
+@txunwind.defer  # held until commit
 def send_email(to: str, subject: str) -> dict[str, str]:
     return {"sent_to": to, "subject": subject}
 
 with txunwind.transaction(label="onboard-customer"):
     create_issue(title="Provision tenant")
-    send_email(to="cfo@acme.test", subject="Welcome!")  # Staged in Outbox — not sent yet
-    # Any uncaught exception discards the Outbox and executes delete_issue(id="ISS-1") automatically.
+    send_email(to="cfo@acme.test", subject="Welcome!")
+    # An exception discards the email and calls delete_issue(id="ISS-1").
 ```
 
-Supports both synchronous (`with txunwind.transaction():`) and asynchronous (`async with txunwind.atransaction():`) workflows, pluggable stores (`store="postgresql://..."` or `TXUNWIND_STORE`), `@txunwind.read_only`, and full `@saga_tool` / `Saga` control — including `dry_run=True` to pause in `awaiting_approval` until reviewed and committed:
+The same decorators work in `async with txunwind.atransaction():`. `dry_run=True` on `Saga.transaction` stops in `awaiting_approval` until you commit or roll back. A zero-key script is in [`examples/langgraph_agent.py`](examples/langgraph_agent.py).
 
-```python
-from txunwind import Saga
+### In front of a real MCP server
 
-with Saga() as saga:
-    with saga.transaction(label="onboard-customer", dry_run=True) as tx:
-        create_issue(title="Provision tenant")
-        send_email(to="cfo@acme.test", subject="Welcome!")
-    diff = tx.diff()  # Inspect mutations & staged Outbox while Saga store is open
-    tx.commit()       # Flush staged Outbox (or tx.rollback() to unwind)
+The [filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem) published as `@modelcontextprotocol/server-filesystem` is a common local MCP server. [`examples/filesystem_mcp.yaml`](examples/filesystem_mcp.yaml) classifies the tool names from that server's README as of 2026-12-08.
+
+That server's README requires Node.js 24 or later for `npx`. This repository's CI does not start the Node process.
+
+```bash
+uvx txunwind proxy --config examples/filesystem_mcp.yaml -- \
+  npx -y @modelcontextprotocol/server-filesystem /absolute/path/you/allow
 ```
 
----
+HTTP is the same manifest pointed at the server's streamable HTTP endpoint (its README uses `127.0.0.1:3001` unless `PORT` is set):
 
-## The 4 Reversibility Tiers
+```bash
+npx -y @modelcontextprotocol/server-filesystem --transport streamable-http /absolute/path/you/allow
+uvx txunwind proxy --config examples/filesystem_mcp.yaml --transport http \
+  --upstream-url http://127.0.0.1:3001/mcp
+```
 
-| Tier | Side Effects | Runtime Behavior | Rollback Behavior |
+What the example manifest does:
+
+- Read tools (`read_text_file`, `list_directory`, and the other getters in that file) run immediately.
+- `write_file` on a file that already exists is reversible. The proxy reads the file first. A plain-text MCP result is stored as `pre_state.text`, and rollback calls `write_file` with that text.
+- If the file is missing, the pre-read fails and the write is aborted. The manifest does not delete new files.
+- `edit_file`, `append_file`, `move_file`, `copy_file`, and `create_directory` are irreversible, so they are held until `txunwind commit`. The server README does not list a delete tool, so the manifest does not invent one.
+
+Desktop clients do not start in your project directory. Use absolute paths. Templates: [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json), [`examples/cursor_mcp_config.json`](examples/cursor_mcp_config.json).
+
+```json
+{
+  "mcpServers": {
+    "filesystem-safe": {
+      "command": "uvx",
+      "args": [
+        "txunwind", "proxy",
+        "--config", "/ABS/PATH/TO/filesystem_mcp.yaml",
+        "--db", "/ABS/PATH/TO/.txunwind/txunwind.db",
+        "--",
+        "npx", "-y", "@modelcontextprotocol/server-filesystem",
+        "/ABS/PATH/TO/allowed-dir"
+      ]
+    }
+  }
+}
+```
+
+The proxy exposes `tx_begin`, `tx_diff`, `tx_commit`, `tx_rollback`, and `tx_status` unless you pass `--no-meta-tools`.
+
+The eight built-in presets (`github`, `linear`, `stripe`, `slack`, `gmail`, `notion`, `jira`, `hubspot`) are starter classifications with prefixed names such as `github.create_issue`. They are not a drop-in map of the official GitHub MCP server, which currently uses `issue_read` and `issue_write`. Run `tools/list` on the server you wrap, then `txunwind validate`.
+
+```bash
+uvx txunwind init --preset github,linear
+uvx txunwind validate txunwind.yaml
+```
+
+## How is this different?
+
+Several projects record MCP tool calls so a failed multi-step run can be compensated. The notes below are from each project's public README as checked on 2026-12-08, plus what this repository implements. They are not a benchmark, and they are not a claim about unstated features.
+
+| Project | What it documents | Where the policy lives | Irreversible calls |
 | :--- | :--- | :--- | :--- |
-| **`read_only`** | None | Executes immediately; logged in WAL | Skipped |
-| **`reversible`** | Direct inverse exists | Optional `pre_fetch` captures prior state; executes immediately | Runs inverse tool in LIFO order (e.g., `delete_issue` or restore prior fields) |
-| **`compensatable`** | Business compensation exists | Executes immediately; WAL records compensation args | Runs compensating action in LIFO order (e.g., `void_invoice`, `create_refund`) |
-| **`irreversible`** | External / real-world effect | **Deferred to Outbox**; returns synthetic `stg_...` receipt to agent | **Discarded cleanly** — external API is never called |
+| **txunwind** (this repo) | Python MCP proxy (stdio and localhost HTTP) and in-process decorators. SQLite WAL, optional Postgres, dead-letter queue. | YAML manifest, or `@txunwind.undo` / `@txunwind.defer` | Held in an outbox and not sent until commit |
+| [SagaGate](https://github.com/ravizikrillah/sagagate) | Python proxy for stdio and Streamable HTTP, CLI commit/rollback, filesystem before-images, a native dry-run flag | YAML tool contracts | README describes an SQLite outbox flushed on commit |
+| [ChronoMCP](https://github.com/chronomcp/chronomcp) | MCP proxy with an approval gate and a hash-chained JSONL audit. Compensation is not described as undo. | On the tool, under `_meta["dev.chronomcp/compensate"]`. Missing metadata stays unknown. | Flagged before approval. The README does not describe holding them unsent in an outbox. |
+| [mcp-saga](https://github.com/hochart/mcp-saga) | JSON-RPC proxy that captures a pre-image and rolls back in LIFO order. The README emphasizes reverse SQL. | Described as proxy logic, including synthesized reverse statements | README describes automatic LIFO rollback. It says this implements SEP-0142; that proposal was not checked against the MCP spec for this document. |
+| [agent-saga](https://github.com/thomasjgeorge23/agent-saga) | In-process wrappers and an MCP proxy mode, plus a recovery daemon if the process dies. Another repo also uses the name agent-saga; this row is only that one. | `REVERSIBLE` / `COMPENSABLE` / `IRREVERSIBLE` on each call | README says irreversible work requires a human |
+| [mcp-compensator](https://github.com/mohithhhh/mcp-compensator) | Python proxy. Checkpoints and `undo_to`. The README says this is not a transaction and not a write-ahead log. | YAML compensators | Undo is best-effort LIFO. Compensating calls are not themselves journaled. |
 
----
+txunwind does not make separate SaaS APIs ACID. A compensation is another tool call. If it fails, the dead-letter queue keeps the record.
 
-## Declarative Saga Manifest (`txunwind.yaml`)
+## Architecture
 
-Define tiers, `pre_fetch` hooks, loop deduplication (`dedupe_within_tx`), **tool `aliases`**, **glob pattern matching** (`fnmatch`), and JSONPath compensation mappings in clean YAML:
+```mermaid
+flowchart LR
+    Agent["AI Agent / MCP Client"] --> Entry["txunwind Proxy (stdio / HTTP)<br/>or Python SDK"]
+    Entry --> Guard["Guardrails and redaction"]
+    Guard --> Router{"Classifier<br/>(txunwind.yaml)"}
+
+    Router -->|"read_only"| Direct["Pass through"]
+    Router -->|"reversible / compensatable"| PreFetch["Optional pre_fetch"]
+    PreFetch --> WAL[("WAL store<br/>(SQLite / PostgreSQL)")]
+    WAL --> Upstream["Upstream MCP server"]
+    Direct --> Upstream
+
+    Router -->|"irreversible"| Outbox[("Outbox until commit")]
+    Outbox -->|"Synthetic receipt"| Agent
+
+    Outbox -->|"on commit"| Upstream
+    Outbox -->|"on rollback"| Discard["Discard"]
+
+    WAL -->|"on failure or rollback"| LIFO["LIFO compensations"]
+    LIFO --> Upstream
+    LIFO -->|"retries exhausted"| DLQ[("Dead letter queue")]
+```
+
+## The four tiers
+
+| Tier | When it runs | On rollback |
+| :--- | :--- | :--- |
+| `read_only` | Immediately | Skipped |
+| `reversible` | Immediately. Optional `pre_fetch` stores the prior result. | Inverse tool, LIFO |
+| `compensatable` | Immediately | Compensating tool, LIFO |
+| `irreversible` | Not sent. The agent gets a synthetic `stg_...` receipt. | Discarded, so the upstream tool is not called |
+
+Unknown tools are denied when `unclassified_policy` is `deny` (the default).
+
+## Manifest
 
 ```yaml
 version: "1"
 extends:
   - preset:linear
-  - preset:gmail
-  - preset:notion
-
-unclassified_policy: deny   # Fail-closed default: unknown tools cannot silently mutate state
+unclassified_policy: deny
 
 tools:
-  # Glob pattern: allow any read-only getter/list call across crm.*
   "crm.get_*":
     tier: read_only
 
   crm.update_deal:
     tier: reversible
-    aliases:                # Match real-world MCP naming variants without duplicating YAML
+    aliases:
       - crm_update_deal
-      - mcp__crm__update_deal
     pre_fetch:
       tool: crm.get_deal
       arg_mapping:
@@ -188,38 +185,18 @@ tools:
     arg_mapping:
       deal_id: "$.input.deal_id"
       stage: "$.pre_state.stage"
-
-  # Override or add custom irreversible actions alongside extended presets
-  billing.trigger_wire_transfer:
-    tier: irreversible
-    execution_mode: defer_until_commit
 ```
 
-Resolution precedence in `SagaManifest.resolve_tool(tool_name)`: **(1)** exact key in `tools`, **(2)** exact `aliases` match, **(3)** most-specific glob pattern (longest literal character count with deterministic tie-break).
+`resolve_tool` checks an exact key, then an alias, then the most specific glob.
 
-### Built-In Starter Presets (8 Included)
+`txunwind presets` lists the eight starter presets. They classify common shapes (create, update with `pre_fetch`, deferred send). Read the YAML before you point them at a live server. Names in those files are not a promise that a vendor's MCP server uses the same strings.
 
-Ship with `txunwind` out of the box with collision-free, server-prefixed MCP aliases (inspect via `txunwind presets [name]`, compose via `extends: [preset:<name>]` or `txunwind init --preset ...`):
+## Storage
 
-- **`github`** — issues, branches, PRs (create & update with `pre_fetch`), comments, deferred merges & releases
-- **`linear`** — issues (with `pre_fetch` update restoration), comments, symmetric label add/remove
-- **`stripe`** — customers, draft invoices (deleted on rollback), subscriptions, payment intents, charges (`reject` dedupe), deferred invoice finalization/void & payouts
-- **`slack`** — symmetric reactions, channel topic restoration, deferred messages & invites
-- **`gmail`** — drafts (create & update with `pre_fetch`), symmetric labels, deferred email delivery
-- **`notion`** — pages, blocks, databases, comments (with `pre_fetch` restoration & deferred irreversible actions)
-- **`jira`** — issues (with `pre_fetch` field restoration), transitions, comments, watchers
-- **`hubspot`** — contacts, deals (with `pre_fetch` stage restoration), notes, deferred marketing emails
-
----
-
-## Pluggable WAL Storage (SQLite & PostgreSQL)
-
-- **SQLite (default, zero config):** Uses WAL journal mode and automatic schema migrations out of the box (`SQLiteWALStore`).
-- **PostgreSQL (production multi-worker):** Install the optional extra backed by the permissive BSD-3-Clause `pg8000` driver — or inject any DB-API 2.0 `connection` / `connection_factory` (such as a SQLAlchemy pool):
+SQLite is the default (`SQLiteWALStore`, WAL mode). Postgres is optional:
 
 ```bash
-pip install "txunwind[postgres]"
-# or: uv add "txunwind[postgres]"
+uv add "txunwind[postgres]"
 ```
 
 ```python
@@ -231,81 +208,53 @@ with PostgresWALStore(dsn="postgresql://user:pass@127.0.0.1:5432/txunwind") as s
             ...
 ```
 
-See [`examples/postgres_store.py`](examples/postgres_store.py) for a full production setup with DLQ alerting and guardrails.
+See [`examples/postgres_store.py`](examples/postgres_store.py).
 
----
+## CLI
+
+| Command | What it does |
+| :--- | :--- |
+| `txunwind demo [--dry-run]` | Zero-key local demo |
+| `txunwind presets [<name>]` | List presets or show one |
+| `txunwind init [--preset ...]` | Write a starter `txunwind.yaml` |
+| `txunwind validate [<manifest>]` | Check YAML, presets, aliases, globs, JSONPath |
+| `txunwind proxy --config ... -- <cmd>` | stdio proxy in front of an MCP server |
+| `txunwind proxy --transport http --upstream-url ...` | HTTP proxy, bound to `127.0.0.1` by default |
+| `txunwind status [<tx_id> \| --latest]` | Transactions, steps, outbox, dead letters |
+| `txunwind diff <tx_id \| --latest>` | Mutations, rollback plan, staged calls |
+| `txunwind commit <tx_id \| --latest> --demo\|--upstream-cmd\|--upstream-url` | Send staged calls |
+| `txunwind rollback <tx_id \| --latest> ...` | Drop the outbox and run compensations |
+| `txunwind dlq` | List or retry dead-letter items |
+
+IDs accept a unique prefix. `--latest` and `--json` work on the inspection commands. `TXUNWIND_DB` selects the SQLite file.
 
 ## Examples
 
-Ready-to-run examples live in [`examples/`](examples/README.md):
-
-- [`examples/langgraph_agent.py`](examples/langgraph_agent.py) — **Zero-API-key** runnable demo wrapping LangGraph-style tools with `@saga_tool` + `dry_run=True` + drop-in `StateGraph`/`ToolNode` snippet
-- [`examples/openai_mcp_agent.py`](examples/openai_mcp_agent.py) — Copy-paste OpenAI / OpenRouter tool-calling client talking to `txunwind proxy --transport http`
-- [`examples/postgres_store.py`](examples/postgres_store.py) — Production `PostgresWALStore` + `Saga` setup with DLQ alerting
-- [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json) — Drop-in Claude Desktop MCP config (includes zero-API-key demo server)
-- [`examples/cursor_mcp_config.json`](examples/cursor_mcp_config.json) — Drop-in Cursor `.cursor/mcp.json` config (stdio + localhost HTTP proxy)
-
----
-
-## CLI Reference
-
-All transaction/DLQ inspection and control commands accept **unique short ID prefixes** or **`--latest` / `latest`**, respect `TXUNWIND_DB`, and support `--json`.
-
-| Command | Description |
+| File | What it is |
 | :--- | :--- |
-| `txunwind demo [--dry-run]` | Run the zero-API-key interactive CRM/Billing/Tickets/Email demo |
-| `txunwind presets [<name>] [--raw]` | List built-in presets or inspect all tools classified in a preset |
-| `txunwind init [--preset ...]` | Generate a starter `txunwind.yaml` from built-in presets (or `--preset none`) |
-| `txunwind validate [<manifest>]` | Validate manifest YAML, `extends`, tool policies, aliases, globs, and JSONPath mappings |
-| `txunwind proxy --config ... -- <cmd>` | Start transparent stdio MCP proxy (or `--demo -- python -m txunwind.demo.mock_mcp_server`) |
-| `txunwind proxy --transport http --upstream-url ...` | Start localhost (`127.0.0.1`) Streamable HTTP/SSE MCP proxy |
-| `txunwind status [<tx_id> \| --latest]` | List transactions (`--status`) or inspect WAL steps, Outbox, DLQ, and `--events` |
-| `txunwind diff <tx_id \| --latest>` | Preview executed mutations, failed steps, rollback plan, and staged Outbox calls |
-| `txunwind commit <tx_id \| --latest> (--demo \| --upstream-cmd \| --upstream-url)` | Flush staged Outbox actions and finalize a transaction (`--json` supported) |
-| `txunwind rollback <tx_id \| --latest> (--demo \| --upstream-cmd \| --upstream-url)` | Discard Outbox and execute LIFO compensations (`--json` supported; exits 1 on partial rollback) |
-| `txunwind dlq [--tx <id>] [--retry <dlq_id>]` | Inspect or replay Dead Letter Queue items (requires `--demo`/`--upstream-cmd`/`--upstream-url` with `--retry`) |
+| [`examples/filesystem_mcp.yaml`](examples/filesystem_mcp.yaml) | Manifest for `@modelcontextprotocol/server-filesystem` |
+| [`examples/langgraph_agent.py`](examples/langgraph_agent.py) | Zero-key decorator script, plus a commented LangGraph snippet |
+| [`examples/openai_mcp_agent.py`](examples/openai_mcp_agent.py) | OpenAI-compatible client talking to the HTTP proxy |
+| [`examples/postgres_store.py`](examples/postgres_store.py) | Postgres store and a dead-letter callback |
+| [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json) | Claude Desktop config, including the zero-key demo server |
+| [`examples/cursor_mcp_config.json`](examples/cursor_mcp_config.json) | Cursor MCP config |
 
----
+## Limits
 
-## What `txunwind` Does vs. What It Doesn't Do
+- Compensation is best-effort. It is another call to the upstream tool, not a database rollback.
+- After commit, a sent irreversible call (an email, a chat message) is not undone.
+- Redaction strips common secret keys and token shapes before the WAL and the CLI. It is not a full DLP product.
+- The HTTP proxy binds to `127.0.0.1` unless you change `--host`.
+- JSONPath in manifests is a small resolver (property access and indexes). It does not call `eval`.
 
-| What `txunwind` Does | What `txunwind` Does **Not** Do |
-| :--- | :--- |
-| Enforces 4-tier reversibility policies across any MCP server or Python API | Guarantee database-level ACID isolation across independent third-party SaaS APIs |
-| Defers irreversible actions (emails, Slack posts, deploys) into a transactional Outbox until commit | Undo an irreversible side effect once a transaction has already been committed |
-| Captures pre-mutation snapshots (`pre_fetch`) and executes LIFO compensations with backoff + DLQ | Replace idempotency or authorization controls on upstream APIs |
-| Prevents runaway loops via step/mutation/timeout guardrails and deterministic idempotency keys | Act as an LLM orchestration framework (pairs *with* LangGraph, CrewAI, Claude, or custom loops) |
-| Redacts secrets/PII before writing to SQLite/PostgreSQL WAL or CLI output | Store or manage your upstream API credentials (keep secrets in server env/headers) |
+More of the threat model is in [SECURITY.md](SECURITY.md).
 
----
-
-## Security & Privacy by Default
-
-- **Secret & PII Redaction:** Built-in redaction filter strips sensitive keys (`password`, `api_key`, `authorization`, `token`, `private_key`, etc.) and common token/JWT/key regex patterns before writing to the WAL or CLI output (while preserving benign LLM fields like `prompt_tokens`).
-- **Secret-Safe Outbox:** By default (`block_outbox_if_redacted: true`), `txunwind` refuses to stage an irreversible payload if its arguments match secret redaction rules.
-- **Localhost Only:** The HTTP MCP proxy binds strictly to `127.0.0.1` by default.
-- **Fail-Closed Classification:** Unlisted tools are denied by default (`unclassified_policy: deny`).
-- **Eval-Free JSONPath:** Manifest argument mappings use a clean-room bounded path resolver — never `eval`.
-
-See [SECURITY.md](SECURITY.md) for the full threat model.
-
----
-
-## Installation & Development
+## Install and develop
 
 ```bash
-# Run without installing
-uvx txunwind demo
-
-# Install as a dependency
 uv add txunwind
-# or with optional PostgreSQL WAL support:
-uv add "txunwind[postgres]"
-# or with pip:
 pip install txunwind
-pip install "txunwind[postgres]"
 
-# Local development
 uv sync --dev
 uv run pytest
 uv run ruff format --check src tests
@@ -313,14 +262,12 @@ uv run ruff check src tests
 uv run mypy src tests
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to add new YAML tool presets or contribute code, and [CHANGELOG.md](CHANGELOG.md) for release history.
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Issue ideas that are not filed yet: [.github/good-first-issues.md](.github/good-first-issues.md). Release draft: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md). History: [CHANGELOG.md](CHANGELOG.md).
 
----
+## License
 
-## License & Disclaimer
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+This software is provided as is, without warranty. You are responsible for the manifest, for trying rollback outside production, and for watching the dead-letter queue.
 
-> **DISCLAIMER:** This software is provided **"AS IS"**, without warranty of any kind, express or implied, including without limitation warranties of merchantability, fitness for a particular purpose, or non-infringement. Automated compensating transactions and rollbacks against third-party APIs and MCP servers are inherently **best-effort** and depend on upstream API behavior, network availability, permissions, and your configured compensation mappings. You bear sole responsibility for reviewing manifests, testing rollback and dry-run flows in non-production environments, monitoring Dead Letter Queue (DLQ) alerts, and operating `txunwind` in production.
->
-> **Non-Affiliation:** Starter YAML presets and integration examples reference common tool naming conventions solely for developer convenience and interoperability. `txunwind` is an independent open-source project and is not affiliated with, endorsed by, or sponsored by GitHub, Linear, Stripe, Slack, Google, Notion, Atlassian (Jira), HubSpot, OpenAI, Anthropic, Cursor, LangChain, or any other third-party provider.
+Starter presets and examples use third-party names so the tool strings are recognizable. txunwind is not affiliated with, endorsed by, or sponsored by those providers.

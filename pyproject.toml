@@ -60,8 +60,10 @@ txunwind = "txunwind.cli.app:main"
 
 [project.urls]
 Homepage = "https://txunwind.dev"
+Documentation = "https://txunwind.dev"
 Repository = "https://github.com/rotema7/txunwind"
 Issues = "https://github.com/rotema7/txunwind/issues"
+Changelog = "https://github.com/rotema7/txunwind/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
