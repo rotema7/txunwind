@@ -60,7 +60,7 @@ from txunwind.sdk import (
 )
 from txunwind.store import PostgresWALStore, SQLiteWALStore, WALStore, open_wal_store
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "ActiveTransaction",

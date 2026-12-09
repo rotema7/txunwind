@@ -7,7 +7,9 @@
 
 txunwind is for people running AI agents that call tools with side effects. It is an MCP proxy, and a set of Python decorators, that record those calls and roll the reversible ones back when a later step fails.
 
-0.1.0 is an alpha on [PyPI](https://pypi.org/project/txunwind/). Project site: [txunwind.dev](https://txunwind.dev).
+0.1.1 is an alpha on [PyPI](https://pypi.org/project/txunwind/). Project site: [txunwind.dev](https://txunwind.dev).
+
+Write-up: [What happens after an agent gets halfway through a task and fails](https://rotem.si/writing/what-happens-after-an-agent-gets-halfway-through-a-task-and-fails).
 
 ```bash
 uvx txunwind demo
@@ -262,7 +264,7 @@ uv run ruff check src tests
 uv run mypy src tests
 ```
 
-Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Issue ideas that are not filed yet: [.github/good-first-issues.md](.github/good-first-issues.md). Release draft: [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md). History: [CHANGELOG.md](CHANGELOG.md).
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Issue ideas that are not filed yet: [.github/good-first-issues.md](.github/good-first-issues.md). Release draft: [docs/releases/v0.1.1.md](docs/releases/v0.1.1.md). History: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
@@ -271,3 +273,5 @@ Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 This software is provided as is, without warranty. You are responsible for the manifest, for trying rollback outside production, and for watching the dead-letter queue.
 
 Starter presets and examples use third-party names so the tool strings are recognizable. txunwind is not affiliated with, endorsed by, or sponsored by those providers.
+
+<!-- mcp-name: io.github.rotema7/txunwind -->
