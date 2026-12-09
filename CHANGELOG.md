@@ -6,17 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
+Docs-only release. No behavior changes.
+
+### Added
+
+- README link to the write-up [What happens after an agent gets halfway through a task and fails](https://rotem.si/writing/what-happens-after-an-agent-gets-halfway-through-a-task-and-fails).
+- Official MCP Registry ownership marker in `README.md`: `mcp-name: io.github.rotema7/txunwind`. `pyproject.toml` sets `readme = "README.md"`, which is the PyPI long description.
+- `server.json` for the Official MCP Registry (`io.github.rotema7/txunwind`, PyPI package `txunwind` 0.1.1, stdio transport, website `https://txunwind.dev`).
+- `docs/releases/v0.1.1.md`.
+- `examples/filesystem_mcp.yaml` for `@modelcontextprotocol/server-filesystem`.
+- `docs/assets/demo.cast`, `docs/assets/demo.gif`, and a draft `docs/assets/social-preview.png`.
+- `.github/good-first-issues.md` and `docs/releases/v0.1.0.md`.
+
 ### Changed
 
 - Replaced `LICENSE` with the canonical Apache-2.0 text. The only edit is the appendix copyright line, `Copyright 2026 txunwind contributors`, matching `NOTICE`.
 - Rewrote the README for the alpha: demo command, filesystem MCP quickstart, and a comparison limited to what other projects' READMEs say.
-- 0.1.0 is described as an alpha release, matching the `Development Status :: 3 - Alpha` classifier.
-
-### Added
-
-- `examples/filesystem_mcp.yaml` for `@modelcontextprotocol/server-filesystem`.
-- `docs/assets/demo.cast`, `docs/assets/demo.gif`, and a draft `docs/assets/social-preview.png`.
-- `.github/good-first-issues.md` and `docs/releases/v0.1.0.md`.
+- The README names this release as an alpha, matching the `Development Status :: 3 - Alpha` classifier.
 
 ## [0.1.0] - 2026-12-08
 

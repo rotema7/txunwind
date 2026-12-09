@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rotema7/txunwind",
+  "description": "Transactions, dry-run staging, and automatic LIFO rollback for AI agents and MCP servers.",
+  "title": "txunwind",
+  "version": "0.1.1",
+  "websiteUrl": "https://txunwind.dev",
+  "repository": {
+    "url": "https://github.com/rotema7/txunwind",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "txunwind",
+      "version": "0.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "txunwind"
-version = "0.1.0"
+version = "0.1.1"
 description = "Transactions, dry-run staging, and automatic LIFO rollback (Saga pattern) for AI agents and MCP servers."
 readme = "README.md"
 license = "Apache-2.0"
